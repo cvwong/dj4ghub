@@ -63,10 +63,10 @@ git clone https://github.com/cvwong/dj4ghub.git
 cd dj4ghub
 
 # 2. Make the script executable
-chmod +x dji4g-menu.sh
+chmod +x install_dji4g_hub.sh
 
 # 3. Run it
-./dji4g-menu.sh
+./install_dji4g_hub.sh
 ```
 
 > **First time?** Run **Option 0 — First-Time Setup** from the menu. This switches the dongle into ECM mode. When prompted, **physically unplug and replug** the dongle so the system re-detects it.

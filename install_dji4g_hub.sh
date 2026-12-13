@@ -18,6 +18,10 @@ SUDOERS_FILE="/etc/sudoers.d/${APP_NAME}"
 ICON_DIR="${APP_DIR}"
 ICON_FILE="${ICON_DIR}/icon.svg"
 
+# --- APN (asked interactively below; Enter keeps the default) ---
+DEFAULT_APN="diginet"
+APN="${DEFAULT_APN}"
+
 # Current username and home directory (ensure correct detection under sudo)
 REAL_USER="${SUDO_USER:-${USER}}"
 REAL_HOME="$(getent passwd "${REAL_USER}" | cut -d: -f6)"
@@ -35,6 +39,23 @@ fi
 
 log_info "Starting deployment of DJI 4G Management Hub ..."
 log_info "Target user: ${REAL_USER} (${REAL_HOME})"
+
+# ---------------------------- Ask for the APN --------------------------------
+echo ""
+log_info "APN for your SIM — this pre-fills the GUI's APN box."
+echo "  Examples: CelcomDigi=diginet  Celcom=celcom3g  Maxis=internet"
+echo "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
+if [[ -t 0 ]]; then
+    read -rp "APN [${DEFAULT_APN}]: " APN_INPUT || true
+    if [[ -n "${APN_INPUT:-}" ]]; then
+        APN="${APN_INPUT}"
+    fi
+fi
+if [[ ! "${APN}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; then
+    log_warn "Invalid APN '${APN}' — using ${DEFAULT_APN} instead."
+    APN="${DEFAULT_APN}"
+fi
+log_info "APN: ${APN}"
 
 # ---------------------------- 1. Install system dependencies -----------------
 log_info "Step 1/7: Installing system dependencies ..."
@@ -125,7 +146,7 @@ class DJI4GHub:
         apn_frame.pack(pady=(8, 0))
 
         ttk.Label(apn_frame, text="APN:").grid(row=0, column=0, padx=(0, 4))
-        self.apn_var = tk.StringVar(value="diginet")
+        self.apn_var = tk.StringVar(value="__DEFAULT_APN__")
         ttk.Entry(apn_frame, textvariable=self.apn_var, width=20).grid(row=0, column=1, padx=4)
         ttk.Button(apn_frame, text="Set APN", command=self.on_set_apn, width=12).grid(
             row=0, column=2, padx=4
@@ -335,6 +356,9 @@ if __name__ == "__main__":
         sys.exit(0)
 PYEOF
 
+# Pre-fill the GUI APN box with the APN chosen above
+sed -i "s|__DEFAULT_APN__|${APN}|g" "${PYTHON_SCRIPT}"
+
 chmod +x "${PYTHON_SCRIPT}"
 chown -R "${REAL_USER}:${REAL_USER}" "${APP_DIR}"
 
@@ -418,6 +442,8 @@ echo "  Usage:"
 echo "    • Double-click the desktop icon 'DJI 4G Hub'"
 echo "    • Or run in terminal: dji4g-gui"
 echo "    • Or search 'DJI 4G Hub' in the application menu"
+echo ""
+echo "  APN pre-filled in the GUI: ${APN}"
 echo ""
 echo "  GUI command mapping:"
 echo "    Connect     → sudo dji4g connect --route"

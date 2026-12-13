@@ -36,6 +36,22 @@ if [[ "${EUID}" -ne 0 ]]; then
     exit 1
 fi
 
+# ---------------------------- Ask for the APN --------------------------------
+echo ""
+log_info "APN for your SIM — press Enter to keep '${CELCOMDIGI_APN}'."
+echo "  Examples: CelcomDigi=diginet  Celcom=celcom3g  Maxis=internet"
+echo "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
+if [[ -t 0 ]]; then
+    read -rp "APN [${CELCOMDIGI_APN}]: " APN_INPUT || true
+    if [[ -n "${APN_INPUT:-}" ]]; then
+        CELCOMDIGI_APN="${APN_INPUT}"
+    fi
+fi
+if [[ ! "${CELCOMDIGI_APN}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; then
+    log_warn "Invalid APN '${CELCOMDIGI_APN}' — using diginet instead."
+    CELCOMDIGI_APN="diginet"
+fi
+
 log_info "Starting deployment of DJI 4G Management Hub (CelcomDigi) ..."
 log_info "Target user: ${REAL_USER} (${REAL_HOME})"
 log_info "Configured APN: ${CELCOMDIGI_APN}"
@@ -120,7 +136,7 @@ class DJI4GHub:
         apn_frame.pack(pady=(8, 0))
 
         ttk.Label(apn_frame, text="APN:").grid(row=0, column=0, padx=(0, 4))
-        self.apn_var = tk.StringVar(value="diginet")
+        self.apn_var = tk.StringVar(value="__DEFAULT_APN__")
         ttk.Entry(apn_frame, textvariable=self.apn_var, width=20).grid(row=0, column=1, padx=4)
         ttk.Button(apn_frame, text="Set APN", command=self.on_set_apn, width=12).grid(
             row=0, column=2, padx=4
@@ -317,6 +333,9 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         sys.exit(0)
 PYEOF
+
+# Pre-fill the GUI APN box with the APN chosen above
+sed -i "s|__DEFAULT_APN__|${CELCOMDIGI_APN}|g" "${PYTHON_SCRIPT}"
 
 chmod +x "${PYTHON_SCRIPT}"
 chown -R "${REAL_USER}:${REAL_USER}" "${APP_DIR}"

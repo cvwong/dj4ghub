@@ -71,6 +71,8 @@ chmod +x install_dji4g_hub.sh
 ./install_dji4g_hub.sh
 ```
 
+> **APN:** the installer asks for your APN — press **Enter** to keep `diginet` (CelcomDigi), or type another value from the table below. Your choice pre-fills the GUI's APN box.
+
 > **First time (ECM mode)?** Run **Option 0 — First-Time Setup** in the CLI menu, or click **First-Time ECM Setup** in the GUI hub. When prompted, **physically unplug and replug** the dongle so the system re-detects it.
 
 ---
@@ -116,7 +118,7 @@ These settings are **saved to the module's NVRAM** — you only need to do this 
 
 ### APN Settings
 
-In the GUI hub, type the APN into the **APN** field and click **Set APN** — it applies the setting and reboots the module. In the CLI menu, **Option 8** applies the `APN=` value at the top of the script.
+Both installers ask for the APN during setup — press **Enter** to keep `diginet`, or type your carrier's value. The CelcomDigi variant applies it immediately and both pre-fill the GUI's **APN** box. You can change it later from the GUI (**APN** field + **Set APN**, which applies it and reboots the module) or from the CLI menu (**Option 8**, using the `APN=` value at the top of the script).
 
 The correct APN depends on your carrier and plan:
 

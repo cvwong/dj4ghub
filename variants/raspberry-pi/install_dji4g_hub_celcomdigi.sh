@@ -82,6 +82,7 @@ import subprocess
 import threading
 import sys
 import os
+import re
 
 os.environ['PATH'] = '/usr/local/bin:/usr/bin:/bin:' + os.environ.get('PATH', '')
 
@@ -89,8 +90,8 @@ class DJI4GHub:
     def __init__(self, root):
         self.root = root
         self.root.title("DJI 4G Management Hub")
-        self.root.geometry("620x560")
-        self.root.minsize(520, 480)
+        self.root.geometry("620x640")
+        self.root.minsize(520, 560)
 
         style = ttk.Style()
         style.theme_use('clam')
@@ -114,12 +115,34 @@ class DJI4GHub:
             b = ttk.Button(btn_frame, text=text, command=cmd, width=14)
             b.grid(row=row, column=col, padx=4, pady=4)
 
+        # Editable APN — type the APN for your Malaysian carrier
+        apn_frame = ttk.Frame(root)
+        apn_frame.pack(pady=(8, 0))
+
+        ttk.Label(apn_frame, text="APN:").grid(row=0, column=0, padx=(0, 4))
+        self.apn_var = tk.StringVar(value="diginet")
+        ttk.Entry(apn_frame, textvariable=self.apn_var, width=20).grid(row=0, column=1, padx=4)
+        ttk.Button(apn_frame, text="Set APN", command=self.on_set_apn, width=12).grid(
+            row=0, column=2, padx=4
+        )
+
+        tk.Label(
+            root,
+            text="Examples — CelcomDigi: diginet · Celcom legacy: celcom3g · "
+                 "Maxis: internet / unet · U Mobile: my3g · Yes: yesnet · "
+                 "unifi: Unifi · Tune Talk: tunetalk",
+            font=('Arial', 8),
+            fg='#555555',
+            wraplength=560,
+            justify='left',
+        ).pack(pady=(2, 0))
+
         # One-time ECM setup (mirrors Option 0 in the CLI menu)
         ecm_btn = ttk.Button(
-            btn_frame, text="First-Time ECM Setup",
+            root, text="First-Time ECM Setup",
             command=self.on_ecm_setup, width=30
         )
-        ecm_btn.grid(row=2, column=0, columnspan=3, padx=4, pady=(10, 2), sticky="ew")
+        ecm_btn.pack(pady=(8, 4))
 
         self.log_area = scrolledtext.ScrolledText(
             root, wrap=tk.WORD, width=72, height=16,
@@ -158,6 +181,59 @@ class DJI4GHub:
     def _append_log(self, text):
         self.log_area.insert(tk.END, text + "\n")
         self.log_area.see(tk.END)
+
+    # ---------------- APN configuration ----------------
+    def on_set_apn(self):
+        apn = self.apn_var.get().strip()
+        if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,62})", apn):
+            messagebox.showerror(
+                "Set APN",
+                "Enter a valid APN — letters, digits, dots or hyphens only.\n"
+                "Example: diginet",
+                parent=self.root,
+            )
+            return
+
+        if not messagebox.askyesno(
+            "Set APN",
+            f'Set the APN to "{apn}" and reboot the module?',
+            parent=self.root,
+        ):
+            return
+
+        threading.Thread(
+            target=self._run_apn_sequence, args=(apn,), daemon=True
+        ).start()
+
+    def _run_apn_sequence(self, apn):
+        self.root.after(0, self._append_log, f"\n--- Set APN: {apn} ---")
+        self.root.after(0, self._append_log, f'[1/2] Setting APN to "{apn}" ...')
+        rc, out = self._run_command(["at", f'AT+QICSGP=1,1,"{apn}","","",0'], timeout=45)
+        self.root.after(0, self._append_log, out.strip() or "(no output)")
+
+        if rc != 0:
+            self.root.after(0, self._append_log, "\nERROR: Could not set the APN.")
+            self.root.after(0, lambda: messagebox.showerror(
+                "Set APN",
+                "Could not set the APN.\n\n"
+                "Check that the dongle is connected and try again:\n"
+                "  sudo dji4g status",
+                parent=self.root,
+            ))
+            return
+
+        self.root.after(0, self._append_log, "[2/2] Rebooting module to apply ...")
+        rc, out = self._run_command(["at", "AT+CFUN=1,1"], timeout=45)
+        self.root.after(0, self._append_log, out.strip() or "(no output)")
+        self.root.after(0, self._append_log,
+                        "\nAPN set. The module is rebooting — wait about 10 seconds, "
+                        "then click Connect.")
+        self.root.after(0, lambda: messagebox.showinfo(
+            "Set APN",
+            f'APN set to "{apn}".\n\n'
+            "The module is rebooting — wait about 10 seconds, then click Connect.",
+            parent=self.root,
+        ))
 
     # ---------------- First-time ECM setup ----------------
     def on_ecm_setup(self):

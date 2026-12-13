@@ -17,6 +17,7 @@ Two front-ends, one backend — both wrap the powerful [`dji4g`](https://github.
 - 🧪 **Built-in connectivity diagnostic** *(CLI only)*
 - ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter *(CLI & GUI)*
 - 🇲🇾 **CelcomDigi APN variant** — pre-configured for Malaysian CelcomDigi Gadget SIMs (`diginet`) *(CLI & GUI)*
+- 🔧 **Editable APN** — type your carrier's APN in the GUI hub and apply it in one click; Malaysian telco examples are shown in the app *(GUI only)*
 - 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet *(CLI only)*
 
 ---
@@ -76,7 +77,7 @@ chmod +x install_dji4g_hub.sh
 
 ## 🖥️ CLI Menu Overview
 
-Shown by the Cardputer Zero CLI variant. The GUI hub offers the same core actions as buttons, plus a one-click **First-Time ECM Setup**, alongside a live log pane.
+Shown by the Cardputer Zero CLI variant. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
 
 ```
 =========================================
@@ -115,14 +116,21 @@ These settings are **saved to the module's NVRAM** — you only need to do this 
 
 ### APN Settings
 
-CelcomDigi operates on the merged Celcom and Digi networks. The correct APN depends on how your SIM is provisioned:
+In the GUI hub, type the APN into the **APN** field and click **Set APN** — it applies the setting and reboots the module. In the CLI menu, **Option 8** applies the `APN=` value at the top of the script.
 
-| Network | APN |
+The correct APN depends on your carrier and plan:
+
+| Telco | APN |
 | :--- | :--- |
-| **Digi** (most Gadget/data SIMs) | `diginet` ← **default in the script** |
+| **CelcomDigi** (Digi data SIMs) | `diginet` ← **default** |
 | **Celcom** (legacy subscribers) | `celcom3g` |
+| **Maxis** | `internet` (some plans: `unet`) |
+| **U Mobile** | `my3g` (older plans: `3gnet`) |
+| **Yes** | `yesnet` |
+| **Unifi Mobile** | `Unifi` |
+| **Tune Talk** | `tunetalk` |
 
-If `diginet` doesn't connect, switch to `celcom3g` using the menu's **Option 8** (edit the `APN=` variable at the top of the script, or use `sudo dji4g at` directly).
+> ⚠️ APNs vary by plan and carriers change them — if a value above doesn't connect, check your carrier's current settings. This project targets CelcomDigi first; the other rows are convenience examples.
 
 ### Supported LTE Bands
 

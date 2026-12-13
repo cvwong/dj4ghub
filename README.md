@@ -11,13 +11,13 @@ Two front-ends, one backend — both wrap the powerful [`dji4g`](https://github.
 
 ## ✨ Features
 
-- 📶 **Connect / Disconnect** the 4G connection (with optional default-route setup)
-- 📊 **Status, Device Info & Signal Strength** in one place
-- ✉️ **Send SMS** directly from the dongle
-- 🧪 **Built-in connectivity diagnostic**
-- ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter
-- 🇲🇾 **CelcomDigi APN variant** — pre-configured for Malaysian CelcomDigi Gadget SIMs (`diginet`)
-- 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet
+- 📶 **Connect / Disconnect** the 4G connection (with optional default-route setup) *(CLI & GUI)*
+- 📊 **Status, Device Info & Signal Strength** in one place *(CLI & GUI)*
+- ✉️ **Send SMS** directly from the dongle *(CLI only)*
+- 🧪 **Built-in connectivity diagnostic** *(CLI only)*
+- ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter *(CLI only)*
+- 🇲🇾 **CelcomDigi APN variant** — pre-configured for Malaysian CelcomDigi Gadget SIMs (`diginet`) *(CLI & GUI)*
+- 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet *(CLI only)*
 
 ---
 
@@ -70,11 +70,13 @@ chmod +x install_dji4g_hub.sh
 ./install_dji4g_hub.sh
 ```
 
-> **First time?** Run **Option 0 — First-Time Setup** from the menu. This switches the dongle into ECM mode. When prompted, **physically unplug and replug** the dongle so the system re-detects it.
+> **First time (ECM mode)?** ECM setup is only provided by the **CLI menu** (`variants/cardputer-zero/…`), **Option 0 — First-Time Setup**. When prompted, **physically unplug and replug** the dongle so the system re-detects it.
 
 ---
 
-## 🖥️ Menu Overview
+## 🖥️ CLI Menu Overview
+
+Shown by the Cardputer Zero CLI variant. The GUI hub offers the core actions — Connect, Disconnect, Status, Device Info and Signal — as buttons alongside a live log pane.
 
 ```
 =========================================
@@ -97,7 +99,7 @@ chmod +x install_dji4g_hub.sh
 
 ## ⚙️ First-Time Setup (ECM Mode)
 
-The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup in the script performs three AT commands:
+The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup (**CLI menu, Option 0**) performs three AT commands:
 
 | Step | AT Command | Purpose |
 | :--- | :--- | :--- |

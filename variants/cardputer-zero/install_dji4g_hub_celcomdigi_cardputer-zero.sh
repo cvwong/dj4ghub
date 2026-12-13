@@ -7,8 +7,10 @@
 
 set -euo pipefail
 
-# --- CelcomDigi APN (Change to "celcom3g" if your SIM requires it) ---
-APN="diginet"
+# --- APN configuration (asked on first run, then remembered) ---
+DEFAULT_APN="diginet"
+APN="${DEFAULT_APN}"
+APN_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/dji4g-hub/apn"
 
 # --- Helper functions ---
 pause() {
@@ -20,6 +22,79 @@ run_cmd() {
     echo "--- Executing: sudo dji4g $* ---"
     sudo dji4g "$@" || true
     echo "---------------------------------"
+}
+
+valid_apn() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]
+}
+
+save_apn() {
+    if mkdir -p "$(dirname "${APN_FILE}")" 2>/dev/null \
+        && printf '%s\n' "$1" > "${APN_FILE}" 2>/dev/null; then
+        return 0
+    fi
+    echo "  (Could not save APN to ${APN_FILE}; it applies for this session only.)"
+    return 0
+}
+
+load_saved_apn() {
+    [[ -s "${APN_FILE}" ]] || return 1
+    local saved
+    saved="$(head -n1 "${APN_FILE}")"
+    valid_apn "${saved}" || return 1
+    APN="${saved}"
+    return 0
+}
+
+print_apn_examples() {
+    echo "  Examples: CelcomDigi=diginet  Celcom=celcom3g  Maxis=internet"
+    echo "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
+}
+
+# Prompt for an APN (default: $1), validate it, and remember the result.
+ask_apn() {
+    local default="$1" input
+    print_apn_examples
+    read -rp "APN [${default}]: " input || true
+    input="${input:-}"
+    if [[ -z "${input}" ]]; then
+        APN="${default}"
+    elif valid_apn "${input}"; then
+        APN="${input}"
+    else
+        echo "  Invalid APN '${input}' — using ${default}."
+        APN="${default}"
+    fi
+    save_apn "${APN}"
+}
+
+apply_apn() {
+    echo ""
+    echo "Setting APN to '${APN}' and rebooting module..."
+    sudo dji4g at "AT+QICSGP=1,1,\"${APN}\",\"\",\"\",0" || true
+    echo "Rebooting module (AT+CFUN=1,1)..."
+    sudo dji4g at 'AT+CFUN=1,1' || true
+    sleep 5
+    echo "APN configuration sent. The module should now be restarting."
+}
+
+# Load the saved APN, or ask for it on first run.
+init_apn() {
+    if load_saved_apn; then
+        return 0
+    fi
+    if [[ -t 0 ]]; then
+        clear
+        echo "========================================="
+        echo "      DJI 4G DONGLE - APN SETUP          "
+        echo "========================================="
+        echo "Choose the APN for your SIM (press Enter for the default)."
+        echo ""
+        ask_apn "${DEFAULT_APN}"
+        echo ""
+        echo "  Saved APN: ${APN}  (change it later with Option 8)"
+        sleep 2
+    fi
 }
 
 # --- First-Time Setup Function ---
@@ -71,6 +146,9 @@ if ! command -v dji4g &>/dev/null; then
     echo "  curl -fsSL https://dji-4g-modem.sao.sh/install.sh | sh"
     exit 1
 fi
+
+# --- Load the saved APN, or ask for it on first run ---
+init_apn
 
 # --- Optional: Quick check to see if the dongle might need first-time setup ---
 # We attempt to query the USB mode. If it fails or returns a non-ECM value,
@@ -127,12 +205,11 @@ while true; do
             ;;
         7) run_cmd debug connectivity; pause ;;
         8)
-            echo "Setting APN to '${APN}' and rebooting module..."
-            sudo dji4g at "AT+QICSGP=1,1,\"${APN}\",\"\",\"\",0" || true
-            echo "Rebooting module (AT+CFUN=1,1)..."
-            sudo dji4g at 'AT+CFUN=1,1' || true
-            sleep 5
-            echo "APN configuration sent. The module should now be restarting."
+            echo ""
+            echo "Current APN: ${APN}"
+            echo ""
+            ask_apn "${APN}"
+            apply_apn
             pause
             ;;
         9)

@@ -109,15 +109,6 @@ These settings are **saved to the module's NVRAM** — you only need to do this 
 
 ---
 
-## 🇲🇾 CelcomDigi Variant
-
-If you're using a **CelcomDigi Gadget SIM** in Malaysia, use the pre-configured variant:
-
-```bash
-chmod +x variants/dji4g-menu-celcomdigi.sh
-./variants/dji4g-menu-celcomdigi.sh
-```
-
 ### APN Settings
 
 CelcomDigi operates on the merged Celcom and Digi networks. The correct APN depends on how your SIM is provisioned:

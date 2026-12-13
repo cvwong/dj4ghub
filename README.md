@@ -22,20 +22,19 @@ No GUI, no desktop environment required — just a simple terminal menu that wra
 
 ```
 dj4ghub/
-├── install_dji4g_hub.sh                                        # Generic CLI menu
+├── install_dji4g_hub.sh                                    # Generic installer (no APN pre-set)
 └── variants/
     ├── raspberry-pi/
-    │   └── install_dji4g_hub_celcomdigi.sh              # GUI installer + desktop icon
+    │   └── install_dji4g_hub_celcomdigi.sh                 # GUI installer + desktop icon
     └── cardputer-zero/
-        └── install_dji4g_hub_celcomdigi_cardputer-zero.sh
+        └── install_dji4g_hub_celcomdigi_cardputer-zero.sh  # CLI menu for Cardputer Zero
 ```
 
 | File | Target Device | Description |
 | :--- | :--- | :--- |
-| `dji4g-menu.sh` | Any Linux SBC | Generic CLI menu, no APN pre-set |
-| `variants/dji4g-menu-celcomdigi.sh` | Any Linux SBC | CLI menu with CelcomDigi APN (`diginet`) |
-| `variants/raspberry-pi/install_dji4g_hub_celcomdigi.sh` | Raspberry Pi / uConsole | GUI hub (Tkinter) + desktop icon |
-| `variants/cardputer-zero/install_dji4g_hub_celcomdigi_cardputer-zero.sh` | Cardputer Zero | GUI hub tailored for Cardputer Zero's USB-A host port |
+| `install_dji4g_hub.sh` | Any Linux SBC | Generic installer — Tkinter GUI hub, no APN pre-set |
+| `variants/raspberry-pi/install_dji4g_hub_celcomdigi.sh` | Raspberry Pi / uConsole | GUI hub (Tkinter) + desktop icon, CelcomDigi APN (`diginet`) |
+| `variants/cardputer-zero/install_dji4g_hub_celcomdigi_cardputer-zero.sh` | Cardputer Zero | Text-based CLI menu, CelcomDigi APN (`diginet`) |
 
 ---
 

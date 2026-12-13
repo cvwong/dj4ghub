@@ -23,9 +23,8 @@ No GUI, no desktop environment required — just a simple terminal menu that wra
 
 ```
 dj4ghub/
-├── dji4g-menu.sh                                        # Generic CLI menu
+├── install_dji4g_hub.sh                                        # Generic CLI menu
 └── variants/
-    ├── dji4g-menu-celcomdigi.sh                         # CelcomDigi CLI menu
     ├── raspberry-pi/
     │   └── install_dji4g_hub_celcomdigi.sh              # GUI installer + desktop icon
     └── cardputer-zero/

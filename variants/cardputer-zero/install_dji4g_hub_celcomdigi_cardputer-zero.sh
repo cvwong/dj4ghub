@@ -51,6 +51,31 @@ print_apn_examples() {
     echo "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
 }
 
+# --- Best-effort SIM detection: prints "Telco|APN", or nothing if unknown ---
+detect_sim_apn() {
+    command -v dji4g &>/dev/null || return 1
+    local out imsi
+    if ! out="$(timeout 10 sudo -n dji4g at 'AT+CIMI' 2>/dev/null)"; then
+        out=""
+        if [[ -t 0 ]]; then
+            echo "  (Reading the SIM to suggest an APN — sudo may ask for your password)" >&2
+            out="$(timeout 20 sudo dji4g at 'AT+CIMI' 2>/dev/null || true)"
+        fi
+    fi
+    imsi="$(printf '%s' "${out}" | tr -cd '0-9')"
+    [[ "${imsi}" =~ ^502[0-9]{4,} ]] || return 1
+    case "${imsi}" in
+        502150*) printf '%s' "Tune Talk|tunetalk" ;;
+        502152*) printf '%s' "Yes|yesnet" ;;
+        502153*) printf '%s' "unifi|Unifi" ;;
+        50210*|50216*) printf '%s' "Digi|diginet" ;;
+        50212*|50217*) printf '%s' "Maxis|internet" ;;
+        50213*|50219*) printf '%s' "Celcom|celcom3g" ;;
+        50218*) printf '%s' "U Mobile|my3g" ;;
+        *) return 1 ;;
+    esac
+}
+
 # Prompt for an APN (default: $1), validate it, and remember the result.
 ask_apn() {
     local default="$1" input
@@ -84,13 +109,20 @@ init_apn() {
         return 0
     fi
     if [[ -t 0 ]]; then
+        local detected suggestion="${DEFAULT_APN}"
         clear
         echo "========================================="
         echo "      DJI 4G DONGLE - APN SETUP          "
         echo "========================================="
+        detected="$(detect_sim_apn 2>/dev/null || true)"
+        if [[ -n "${detected}" ]]; then
+            suggestion="${detected#*|}"
+            echo "Detected ${detected%%|*} SIM — suggesting APN: ${suggestion}"
+            echo ""
+        fi
         echo "Choose the APN for your SIM (press Enter for the default)."
         echo ""
-        ask_apn "${DEFAULT_APN}"
+        ask_apn "${suggestion}"
         echo ""
         echo "  Saved APN: ${APN}  (change it later with Option 8)"
         sleep 2
@@ -207,8 +239,14 @@ while true; do
         8)
             echo ""
             echo "Current APN: ${APN}"
+            detected="$(detect_sim_apn 2>/dev/null || true)"
+            suggestion="${APN}"
+            if [[ -n "${detected}" ]]; then
+                suggestion="${detected#*|}"
+                echo "Detected ${detected%%|*} SIM."
+            fi
             echo ""
-            ask_apn "${APN}"
+            ask_apn "${suggestion}"
             apply_apn
             pause
             ;;

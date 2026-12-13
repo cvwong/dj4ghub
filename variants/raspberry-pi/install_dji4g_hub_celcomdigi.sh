@@ -30,26 +30,29 @@ log_info()  { echo -e "\e[32m[INFO]\e[0m  $*"; }
 log_warn()  { echo -e "\e[33m[WARN]\e[0m  $*"; }
 log_error() { echo -e "\e[31m[ERROR]\e[0m $*"; }
 
+# --- Best-effort SIM detection: prints "Telco|APN", or nothing if unknown ---
+detect_sim_apn() {
+    command -v dji4g &>/dev/null || return 1
+    local out imsi
+    out="$(timeout 10 dji4g at 'AT+CIMI' 2>/dev/null || true)"
+    imsi="$(printf '%s' "${out}" | tr -cd '0-9')"
+    [[ "${imsi}" =~ ^502[0-9]{4,} ]] || return 1
+    case "${imsi}" in
+        502150*) printf '%s' "Tune Talk|tunetalk" ;;
+        502152*) printf '%s' "Yes|yesnet" ;;
+        502153*) printf '%s' "unifi|Unifi" ;;
+        50210*|50216*) printf '%s' "Digi|diginet" ;;
+        50212*|50217*) printf '%s' "Maxis|internet" ;;
+        50213*|50219*) printf '%s' "Celcom|celcom3g" ;;
+        50218*) printf '%s' "U Mobile|my3g" ;;
+        *) return 1 ;;
+    esac
+}
+
 # ---------------------------- 0. Check root privileges -----------------------
 if [[ "${EUID}" -ne 0 ]]; then
     log_error "Please run this script with sudo: sudo bash $0"
     exit 1
-fi
-
-# ---------------------------- Ask for the APN --------------------------------
-echo ""
-log_info "APN for your SIM — press Enter to keep '${CELCOMDIGI_APN}'."
-echo "  Examples: CelcomDigi=diginet  Celcom=celcom3g  Maxis=internet"
-echo "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
-if [[ -t 0 ]]; then
-    read -rp "APN [${CELCOMDIGI_APN}]: " APN_INPUT || true
-    if [[ -n "${APN_INPUT:-}" ]]; then
-        CELCOMDIGI_APN="${APN_INPUT}"
-    fi
-fi
-if [[ ! "${CELCOMDIGI_APN}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; then
-    log_warn "Invalid APN '${CELCOMDIGI_APN}' — using diginet instead."
-    CELCOMDIGI_APN="diginet"
 fi
 
 log_info "Starting deployment of DJI 4G Management Hub (CelcomDigi) ..."
@@ -80,6 +83,29 @@ else
         log_error "dji4g installation failed, please check network or install log."
         exit 1
     fi
+fi
+
+# ---------------------------- Ask for the APN --------------------------------
+DETECTED="$(detect_sim_apn 2>/dev/null || true)"
+if [[ -n "${DETECTED}" ]]; then
+    CELCOMDIGI_APN="${DETECTED#*|}"
+    log_info "Detected ${DETECTED%%|*} SIM — default APN: ${CELCOMDIGI_APN}"
+else
+    log_info "No SIM detected — default APN: ${CELCOMDIGI_APN}"
+fi
+echo ""
+log_info "APN for your SIM — press Enter to keep '${CELCOMDIGI_APN}'."
+echo "  Examples: CelcomDigi=diginet  Celcom=celcom3g  Maxis=internet"
+echo "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
+if [[ -t 0 ]]; then
+    read -rp "APN [${CELCOMDIGI_APN}]: " APN_INPUT || true
+    if [[ -n "${APN_INPUT:-}" ]]; then
+        CELCOMDIGI_APN="${APN_INPUT}"
+    fi
+fi
+if [[ ! "${CELCOMDIGI_APN}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$ ]]; then
+    log_warn "Invalid APN '${CELCOMDIGI_APN}' — using diginet instead."
+    CELCOMDIGI_APN="diginet"
 fi
 
 # ---------------------------- 3. Create Python GUI ---------------------------

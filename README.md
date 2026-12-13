@@ -17,6 +17,7 @@ Two front-ends, one backend — both wrap the powerful [`dji4g`](https://github.
 - 🧪 **Built-in connectivity diagnostic** *(CLI only)*
 - ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter *(CLI & GUI)*
 - 🇲🇾 **CelcomDigi APN variant** — pre-configured for Malaysian CelcomDigi Gadget SIMs (`diginet`) *(CLI & GUI)*
+- 📡 **SIM auto-detect** — reads the SIM's IMSI and pre-selects the matching APN for major Malaysian carriers, still overridable *(CLI & GUI)*
 - 🔧 **Editable APN** — type or pick your carrier's APN: the GUI applies it in one click, and the CLI menu asks on first run and remembers it. Malaysian telco examples are shown in both *(CLI & GUI)*
 - 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet *(CLI only)*
 
@@ -120,7 +121,9 @@ These settings are **saved to the module's NVRAM** — you only need to do this 
 
 Both installers ask for the APN during setup — press **Enter** to keep `diginet`, or type your carrier's value. The CelcomDigi variant applies it immediately and both pre-fill the GUI's **APN** box.
 
-The CLI menu asks for the APN on its first run and saves it to `~/.config/dji4g-hub/apn`. **Option 8** changes it at any time — it applies the new APN and reboots the module. In the GUI, edit the **APN** field and click **Set APN**.
+The scripts also try to detect the SIM: with the dongle connected, they read the IMSI and propose the matching APN for Malaysian carriers — Digi `diginet`, Celcom `celcom3g`, Maxis `internet`, U Mobile `my3g`, Yes `yesnet`, unifi `Unifi`, Tune Talk `tunetalk`. Detection is best-effort: it needs the dongle present, and MVNOs that share a host network's MNC are detected as the host (e.g. an XOX SIM on Celcom suggests `celcom3g`), so override manually if needed.
+
+The CLI menu asks for the APN on its first run and saves it to `~/.config/dji4g-hub/apn`. **Option 8** changes it at any time — it re-checks the SIM, applies the new APN and reboots the module. In the GUI, edit the **APN** field and click **Set APN**.
 
 The correct APN depends on your carrier and plan:
 

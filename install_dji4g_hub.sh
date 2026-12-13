@@ -75,7 +75,7 @@ DJI 4G Management Hub - Tkinter GUI
 Frontend interface that calls the system-installed dji4g command.
 """
 import tkinter as tk
-from tkinter import ttk, scrolledtext
+from tkinter import ttk, scrolledtext, messagebox
 import subprocess
 import threading
 import sys
@@ -88,8 +88,8 @@ class DJI4GHub:
     def __init__(self, root):
         self.root = root
         self.root.title("DJI 4G Management Hub")
-        self.root.geometry("620x480")
-        self.root.minsize(520, 400)
+        self.root.geometry("620x560")
+        self.root.minsize(520, 480)
 
         style = ttk.Style()
         style.theme_use('clam')
@@ -119,6 +119,13 @@ class DJI4GHub:
             b = ttk.Button(btn_frame, text=text, command=cmd, width=14)
             b.grid(row=row, column=col, padx=4, pady=4)
 
+        # One-time ECM setup (mirrors Option 0 in the CLI menu)
+        ecm_btn = ttk.Button(
+            btn_frame, text="First-Time ECM Setup",
+            command=self.on_ecm_setup, width=30
+        )
+        ecm_btn.grid(row=2, column=0, columnspan=3, padx=4, pady=(10, 2), sticky="ew")
+
         # Log output area
         self.log_area = scrolledtext.ScrolledText(
             root, wrap=tk.WORD, width=72, height=16,
@@ -136,27 +143,92 @@ class DJI4GHub:
             target=self._execute, args=(args,), daemon=True
         ).start()
 
-    def _execute(self, args):
+    def _run_command(self, args, timeout=60):
+        # Run `sudo dji4g ...`; return (returncode, combined output).
         try:
             proc = subprocess.run(
                 ['sudo', 'dji4g'] + args,
-                capture_output=True, text=True, timeout=60
+                capture_output=True, text=True, timeout=timeout
             )
             out = (proc.stdout or '') + (proc.stderr or '')
             if not out.strip():
                 out = "(Command executed, no output)"
+            return proc.returncode, out
         except subprocess.TimeoutExpired:
-            out = "Error: Command timed out (60s)."
+            return 124, f"Error: Command timed out ({timeout}s)."
         except FileNotFoundError:
-            out = "Error: 'dji4g' command not found. Please verify installation."
+            return 127, "Error: 'dji4g' command not found. Please verify installation."
         except Exception as e:
-            out = f"Unexpected error: {e}"
+            return 1, f"Unexpected error: {e}"
 
+    def _execute(self, args):
+        rc, out = self._run_command(args)
         self.root.after(0, self._append_log, out)
 
     def _append_log(self, text):
         self.log_area.insert(tk.END, text + "\n")
         self.log_area.see(tk.END)
+
+    # ---------------- First-time ECM setup ----------------
+    def on_ecm_setup(self):
+        if not messagebox.askyesno(
+            "First-Time ECM Setup",
+            "Switch the dongle into ECM mode?\n\n"
+            "This sends three AT commands:\n"
+            '  AT+QCFG="usbnet",1          (ECM mode)\n'
+            '  AT+QCFG="usbid",11388,293   (Quectel EC25 USB ID)\n'
+            "  AT+CFUN=1,1                 (reboot module)\n\n"
+            "Run this only once per dongle.\n"
+            "You must unplug and replug the dongle afterwards.",
+            icon="warning",
+            parent=self.root,
+        ):
+            return
+
+        threading.Thread(target=self._run_ecm_sequence, daemon=True).start()
+
+    def _run_ecm_sequence(self):
+        steps = [
+            (["at", 'AT+QCFG="usbnet",1'], "Set USB mode to ECM"),
+            (["at", 'AT+QCFG="usbid",11388,293'], "Set USB ID to Quectel EC25 (2C7C:0125)"),
+            (["at", "AT+CFUN=1,1"], "Reboot module"),
+        ]
+
+        self.root.after(0, self._append_log, "\n--- First-Time ECM Setup ---")
+        for i, (args, label) in enumerate(steps, 1):
+            self.root.after(0, self._append_log, f"[{i}/3] {label} ...")
+            rc, out = self._run_command(args, timeout=45)
+            self.root.after(0, self._append_log, out.strip() or "(no output)")
+
+            if rc != 0 and i == 1:
+                self.root.after(0, self._append_log,
+                                "\nERROR: Could not switch to ECM mode. "
+                                "Is the dongle connected and recognized?")
+                self.root.after(0, lambda: messagebox.showerror(
+                    "ECM Setup",
+                    "Could not switch the dongle to ECM mode.\n\n"
+                    "Check the connection and try again:\n"
+                    "  sudo dji4g status\n  lsusb",
+                    parent=self.root,
+                ))
+                return
+
+            if rc != 0 and i == 2:
+                self.root.after(0, self._append_log,
+                                "WARNING: Could not set the USB ID; "
+                                "you may need to do this manually later.")
+
+        self.root.after(0, self._append_log,
+                        "\nSetup commands sent.\n"
+                        "IMPORTANT: Physically UNPLUG and REPLUG the dongle now "
+                        "so the system re-detects it in ECM mode.")
+        self.root.after(0, lambda: messagebox.showinfo(
+            "ECM Setup",
+            "Setup commands sent.\n\n"
+            "IMPORTANT: Physically unplug and replug the DJI dongle now "
+            "so the system re-detects it in ECM mode.",
+            parent=self.root,
+        ))
 
     # ---------------- Button callbacks ----------------
     def on_connect(self):

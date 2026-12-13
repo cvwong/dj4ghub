@@ -19,7 +19,6 @@ No GUI, no desktop environment required — just a simple terminal menu that wra
 ---
 
 ## 🧩 Repository Layout
-## 🧩 Repository Layout
 
 ```
 dj4ghub/

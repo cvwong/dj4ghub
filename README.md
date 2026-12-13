@@ -1,8 +1,11 @@
 # dj4ghub
 
-A lightweight, text-based CLI menu for managing the **DJI 4G Dongle (1st generation)** on Linux — designed for small single-board computers like the **Cardputer Zero**, **uConsole**, and **Raspberry Pi**.
+A lightweight toolkit for managing the **DJI 4G Dongle (1st generation)** on Linux — designed for small single-board computers like the **Cardputer Zero**, **uConsole**, and **Raspberry Pi**.
 
-No GUI, no desktop environment required — just a simple terminal menu that wraps the powerful [`dji4g`](https://github.com/flxxyz/dji-4g-modem) toolbox.
+Two front-ends, one backend — both wrap the powerful [`dji4g`](https://github.com/flxxyz/dji-4g-modem) toolbox:
+
+- 📟 **Text-based CLI menu** — runs in any terminal, no GUI or desktop environment required (Cardputer Zero and other headless devices).
+- 🖼️ **Tkinter GUI hub** — deployed by the one-click installer `install_dji4g_hub.sh`, with a desktop icon and pre-configured `sudo` permissions (Raspberry Pi / uConsole).
 
 ---
 

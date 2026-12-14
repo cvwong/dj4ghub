@@ -1,0 +1,1156 @@
+#!/usr/bin/env python3
+"""
+dj4ghub - DJI 4G dongle manager for small Linux single-board computers.
+
+A single-file, standard-library-only front-end for the `dji4g` toolbox
+(https://github.com/flxxyz/dji-4g-modem).  It replaces the three shell
+scripts this project used to ship with one implementation:
+
+    dji4ghub.py install --target raspberry-pi --apn diginet   # deploy GUI hub
+    dji4ghub.py install --target cardputer-zero               # deploy CLI menu
+    dji4ghub.py gui                                          # run the GUI
+    dji4ghub.py menu                                         # run the CLI menu
+    dji4ghub.py apn --show | --set X [--apply]               # manage the APN
+    dji4ghub.py ecm                                          # first-time ECM setup
+
+Distribution: download then run (the script asks for the APN on stdin, which
+does not survive `curl ... | python3 -`):
+
+    curl -fsSL https://raw.githubusercontent.com/cvwong/dj4ghub/main/dji4ghub.py \
+        -o install.py && sudo python3 install.py install
+
+Licence: MIT.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+__version__ = "2.0.0"
+
+# --------------------------------------------------------------------------- #
+# Configuration
+# --------------------------------------------------------------------------- #
+
+APP_NAME = "dji4g-hub"
+APP_DIR = Path("/opt") / APP_NAME
+BIN_DIR = Path("/usr/local/bin")
+SUDOERS_DIR = Path("/etc/sudoers.d")
+SYSTEM_APPS = Path("/usr/share/applications")
+
+APP_SCRIPT = APP_DIR / "dji4ghub.py"
+ICON_FILE = APP_DIR / "icon.svg"
+GUI_WRAPPER = BIN_DIR / "dji4g-gui"
+MENU_WRAPPER = BIN_DIR / "dji4g-menu"
+CLI_WRAPPER = BIN_DIR / "dji4ghub"
+SUDOERS_FILE = SUDOERS_DIR / APP_NAME
+SYSTEM_DESKTOP = SYSTEM_APPS / f"{APP_NAME}.desktop"
+
+DEFAULT_APN = "diginet"
+DJI4G_INSTALL_URL = "https://dji-4g-modem.sao.sh/install.sh"
+QTEL_USBID = "11388,293"  # 0x2C7C:0x0125 - Quectel EC25, so cdc_ether binds
+
+# APN syntax used by the modem's PDP context command.
+APN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}")
+
+# Malaysian carriers, resolved by IMSI prefix (MCC 502).
+# Order matters: longer prefixes must precede shorter ones, as in the original
+# shell `case`, so a 502150 SIM is Tune Talk rather than falling through to Digi.
+# MVNOs that share a host network's MNC resolve to the host - override manually.
+TELCO_APNS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("Tune Talk", "tunetalk", ("502150",)),
+    ("Yes", "yesnet", ("502152",)),
+    ("unifi", "Unifi", ("502153",)),
+    ("Digi", "diginet", ("50210", "50216")),
+    ("Maxis", "internet", ("50212", "50217")),
+    ("Celcom", "celcom3g", ("50213", "50219")),
+    ("U Mobile", "my3g", ("50218",)),
+)
+
+APN_EXAMPLES = (
+    "CelcomDigi=diginet  Celcom=celcom3g  Maxis=internet\n"
+    "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
+)
+
+ICON_SVG = """\
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Rounded rectangle background -->
+  <rect x="4" y="4" width="120" height="120" rx="20" fill="#0a2a4a" stroke="#1e90ff" stroke-width="3"/>
+  <!-- Text "4G" -->
+  <text x="64" y="80" font-family="Arial, sans-serif" font-size="48" font-weight="bold"
+        fill="#1e90ff" text-anchor="middle">4G</text>
+  <!-- Signal bars -->
+  <rect x="24" y="88" width="10" height="16" fill="#1e90ff" opacity="0.4"/>
+  <rect x="40" y="80" width="10" height="24" fill="#1e90ff" opacity="0.6"/>
+  <rect x="56" y="72" width="10" height="32" fill="#1e90ff" opacity="0.8"/>
+  <rect x="72" y="64" width="10" height="40" fill="#1e90ff"/>
+  <rect x="88" y="56" width="10" height="48" fill="#1e90ff"/>
+</svg>
+"""
+
+
+# --------------------------------------------------------------------------- #
+# Terminal output
+# --------------------------------------------------------------------------- #
+
+
+def _colour(code: str, text: str) -> str:
+    if sys.stdout.isatty() and os.environ.get("NO_COLOR") is None:
+        return f"\033[{code}m{text}\033[0m"
+    return text
+
+
+def info(message: str) -> None:
+    print(f"{_colour('32', '[INFO]')}  {message}", flush=True)
+
+
+def warn(message: str) -> None:
+    print(f"{_colour('33', '[WARN]')}  {message}", flush=True)
+
+
+def error(message: str) -> None:
+    print(f"{_colour('31', '[ERROR]')} {message}", file=sys.stderr, flush=True)
+
+
+class InstallError(RuntimeError):
+    """A deploy step failed; the installer aborts with this message."""
+
+
+# --------------------------------------------------------------------------- #
+# APN logic (pure functions, unit-tested)
+# --------------------------------------------------------------------------- #
+
+
+def valid_apn(value: str) -> bool:
+    """True if *value* is a plausible APN token."""
+    return bool(APN_RE.fullmatch(value.strip()))
+
+
+def parse_imsi(output: str) -> str | None:
+    """Extract an IMSI from `dji4g at AT+CIMI` output, or None.
+
+    The modem answers with plain digits or `+CIMI: 50216...`, often wrapped in
+    echo and `OK`, so strip anything that is not a digit and sanity-check the
+    Malaysian MCC 502 prefix.
+    """
+    digits = re.sub(r"\D", "", output)
+    if re.fullmatch(r"502\d{4,}", digits):
+        return digits
+    return None
+
+
+def imsi_to_apn(imsi: str) -> tuple[str, str] | None:
+    """Map an IMSI to `(telco, apn)`, or None when the carrier is unknown."""
+    for telco, apn, prefixes in TELCO_APNS:
+        if any(imsi.startswith(prefix) for prefix in prefixes):
+            return telco, apn
+    return None
+
+
+def detect_sim_apn(interactive: bool = False) -> tuple[str, str] | None:
+    """Best-effort: ask the dongle for its IMSI and suggest a carrier APN."""
+    result = run_dji4g(["at", "AT+CIMI"], timeout=20, noninteractive=not interactive)
+    if result.rc != 0 or not result.out.strip():
+        return None
+    imsi = parse_imsi(result.out)
+    return imsi_to_apn(imsi) if imsi else None
+
+
+# --------------------------------------------------------------------------- #
+# Process helpers
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class Result:
+    rc: int
+    out: str
+
+    @property
+    def ok(self) -> bool:
+        return self.rc == 0
+
+
+def run(
+    cmd: list[str],
+    timeout: float = 60,
+    input_text: str | None = None,
+    cwd: Path | None = None,
+) -> Result:
+    """Run *cmd*, returning (rc, combined output) without ever raising.
+
+    Mirrors the shell version's `timeout 10 dji4g ...` and `|| true` idioms:
+    a timeout is reported as rc 124 and a missing binary as rc 127, so callers
+    decide what is fatal.
+    """
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            input=input_text,
+            cwd=str(cwd) if cwd else None,
+        )
+    except subprocess.TimeoutExpired:
+        return Result(124, f"Error: command timed out ({timeout:g}s): {' '.join(cmd)}")
+    except FileNotFoundError:
+        return Result(127, f"Error: command not found: {cmd[0]}")
+    except OSError as exc:
+        return Result(126, f"Error: could not run {cmd[0]}: {exc}")
+    return Result(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
+
+
+def is_root() -> bool:
+    return os.geteuid() == 0
+
+
+def dji4g_prefix(noninteractive: bool = False) -> list[str]:
+    """Prefix for dji4g calls: escalate unless we are already root.
+
+    `-n` (noninteractive) is used for GUI calls, which have no terminal to
+    prompt on; the installer's sudoers rule makes it succeed silently.
+    """
+    if is_root():
+        return []
+    return ["sudo", "-n"] if noninteractive else ["sudo"]
+
+
+def run_dji4g(args: list[str], timeout: float = 60, noninteractive: bool = False) -> Result:
+    return run(dji4g_prefix(noninteractive) + ["dji4g"] + args, timeout=timeout)
+
+
+def run_dji4g_checked(args: list[str], timeout: float = 60) -> Result:
+    result = run_dji4g(args, timeout=timeout)
+    if not result.ok:
+        raise InstallError(result.out.strip() or f"dji4g {' '.join(args)} failed")
+    return result
+
+
+def dji4g_installed() -> bool:
+    return shutil.which("dji4g") is not None
+
+
+# --------------------------------------------------------------------------- #
+# APN persistence - shared by the GUI and both menus
+# --------------------------------------------------------------------------- #
+
+
+def real_user() -> str:
+    """The invoking user, even when running under sudo."""
+    return os.environ.get("SUDO_USER") or os.environ.get("USER") or "root"
+
+
+def real_home() -> Path:
+    """Home directory of the invoking user.
+
+    Under sudo, HOME is the superuser's, so prefer the SUDO_USER account; when
+    running unprivileged, honour HOME so an override (and XDG_CONFIG_HOME)
+    behaves as the user expects.
+    """
+    if not is_root():
+        env_home = os.environ.get("HOME")
+        if env_home:
+            return Path(env_home)
+    if is_root() and os.environ.get("SUDO_USER"):
+        try:
+            return Path(pwd.getpwnam(os.environ["SUDO_USER"]).pw_dir)
+        except KeyError:
+            pass
+    return Path(os.environ.get("HOME") or "/root")
+
+
+def apn_config_path() -> Path:
+    """`$XDG_CONFIG_HOME/dji4g-hub/apn`, defaulting to ~/.config - as the shell did."""
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else real_home() / ".config"
+    return base / "dji4g-hub" / "apn"
+
+
+def load_saved_apn(path: Path | None = None) -> str | None:
+    path = path or apn_config_path()
+    try:
+        saved = path.read_text(encoding="utf-8").strip().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    return saved if valid_apn(saved) else None
+
+
+def save_apn(apn: str, path: Path | None = None) -> bool:
+    """Persist *apn* for the invoking user.  Returns False if it could not be stored."""
+    path = path or apn_config_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(apn + "\n", encoding="utf-8")
+        if is_root():
+            try:
+                account = pwd.getpwnam(real_user())
+            except KeyError:
+                account = None
+            if account is not None:
+                os.chown(path, account.pw_uid, account.pw_gid)
+                os.chown(path.parent, account.pw_uid, account.pw_gid)
+        return True
+    except OSError:
+        return False
+
+
+def resolve_apn(explicit: str | None, ask: bool = False) -> str:
+    """Pick the APN: explicit flag > saved value > SIM suggestion > default."""
+    if explicit:
+        if not valid_apn(explicit):
+            warn(f"Invalid APN '{explicit}' - using {DEFAULT_APN} instead.")
+            return DEFAULT_APN
+        return explicit.strip()
+
+    saved = load_saved_apn()
+    if saved:
+        return saved
+
+    suggestion = DEFAULT_APN
+    detected = detect_sim_apn(interactive=ask)
+    if detected:
+        telco, apn = detected
+        info(f"Detected {telco} SIM - suggesting APN: {apn}")
+        suggestion = apn
+
+    if not ask or not sys.stdin.isatty():
+        return suggestion
+
+    print(f"  Examples: {APN_EXAMPLES}")
+    try:
+        answer = input(f"APN [{suggestion}]: ").strip()
+    except EOFError:
+        answer = ""
+    if not answer:
+        return suggestion
+    if not valid_apn(answer):
+        warn(f"Invalid APN '{answer}' - using {suggestion}.")
+        return suggestion
+    return answer
+
+
+# --------------------------------------------------------------------------- #
+# File renderers (pure functions, unit-tested)
+# --------------------------------------------------------------------------- #
+
+
+def render_sudoers(user: str) -> str:
+    """A NOPASSWD rule scoped to the dji4g binary only."""
+    return (
+        f"# Allow {user} to run dji4g without a password so the GUI works smoothly\n"
+        f"{user} ALL=(ALL) NOPASSWD: /usr/local/bin/dji4g, /usr/bin/dji4g\n"
+    )
+
+
+def render_desktop(apn: str) -> str:
+    return (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=DJI 4G Hub\n"
+        f"Comment=Manage DJI 4G Dongle Connection (APN: {apn})\n"
+        f"Exec={GUI_WRAPPER}\n"
+        f"Icon={ICON_FILE}\n"
+        "Terminal=false\n"
+        "Categories=Network;Utility;\n"
+        "StartupNotify=true\n"
+    )
+
+
+def render_gui_wrapper() -> str:
+    """Thin python launcher, so no shell quoting is involved."""
+    return (
+        "#!/usr/bin/env python3\n"
+        '"""Launch the DJI 4G Management Hub GUI."""\n'
+        "import runpy\n"
+        "import sys\n\n"
+        f"sys.argv = [{str(APP_SCRIPT)!r}, 'gui'] + sys.argv[1:]\n"
+        f"runpy.run_path({str(APP_SCRIPT)!r}, run_name='__main__')\n"
+    )
+
+
+def render_menu_wrapper() -> str:
+    return (
+        "#!/usr/bin/env python3\n"
+        '"""Launch the DJI 4G text menu."""\n'
+        "import runpy\n"
+        "import sys\n\n"
+        f"sys.argv = [{str(APP_SCRIPT)!r}, 'menu'] + sys.argv[1:]\n"
+        f"runpy.run_path({str(APP_SCRIPT)!r}, run_name='__main__')\n"
+    )
+
+
+def render_cli_wrapper() -> str:
+    """`dji4ghub <subcommand>` for the deployed copy."""
+    return (
+        "#!/usr/bin/env python3\n"
+        '"""Run the installed dj4ghub toolkit."""\n'
+        "import runpy\n"
+        "import sys\n\n"
+        f"sys.argv = [{str(APP_SCRIPT)!r}] + sys.argv[1:]\n"
+        f"runpy.run_path({str(APP_SCRIPT)!r}, run_name='__main__')\n"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Installer
+# --------------------------------------------------------------------------- #
+
+APT_PACKAGES_GUI = ("python3-tk", "curl", "socat", "network-manager", "usbutils")
+APT_PACKAGES_MENU = ("curl", "socat", "network-manager", "usbutils")
+
+
+class Installer:
+    def __init__(self, apn: str, with_gui: bool, target: str, dry_run: bool = False,
+                 apply_apn_now: bool = False) -> None:
+        self.apn = apn
+        self.with_gui = with_gui
+        self.target = target
+        self.dry_run = dry_run
+        self.apply_apn_now = apply_apn_now
+        self.steps: list[tuple[str, object]] = []
+
+    # -- helpers ---------------------------------------------------------- #
+
+    def _write(self, path: Path, content: str, mode: int, owner: str | None = None) -> None:
+        """Write a root-owned file atomically, creating parents as needed."""
+        if self.dry_run:
+            info(f"[dry-run] would write {path} (mode {oct(mode)})")
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+        os.chmod(path, mode)
+        if owner:
+            try:
+                account = pwd.getpwnam(owner)
+            except KeyError:
+                return
+            os.chown(path, account.pw_uid, account.pw_gid)
+
+    def _apt_install(self, packages: tuple[str, ...]) -> None:
+        missing = [p for p in packages if not self._dpkg_installed(p)]
+        if not missing:
+            info("All system packages already present, skipping apt.")
+            return
+        if self.dry_run:
+            info(f"[dry-run] would apt-get install {' '.join(missing)}")
+            return
+        info(f"Installing: {' '.join(missing)}")
+        apt = ["apt-get", "-y", "-qq"]
+        if not run(["apt-get", "update", "-qq"], timeout=600).ok:
+            warn("apt-get update failed; trying install anyway.")
+        result = run(apt + ["install"] + missing, timeout=900)
+        if not result.ok:
+            raise InstallError(f"apt-get install failed:\n{result.out.strip()}")
+
+    @staticmethod
+    def _dpkg_installed(package: str) -> bool:
+        return run(["dpkg-query", "-W", "-f=${Status}", package], timeout=20).out.strip() == (
+            "install ok installed"
+        )
+
+    # -- steps ------------------------------------------------------------ #
+
+    def step_signature(self) -> None:
+        info(f"dj4ghub {__version__} - target: {self.target}")
+        info(f"Front-end: {'Tkinter GUI + CLI' if self.with_gui else 'CLI menu'}")
+        info(f"APN: {self.apn}")
+        info(f"Invoking user: {real_user()} ({real_home()})")
+
+    def step_dependencies(self) -> None:
+        packages = APT_PACKAGES_GUI if self.with_gui else APT_PACKAGES_MENU
+        self._apt_install(packages)
+        # ModemManager is required by dji4g for some operations.
+        self._apt_install(("modemmanager",))
+
+    def step_dji4g(self) -> None:
+        if dji4g_installed():
+            info("dji4g already installed, skipping.")
+            return
+        if self.dry_run:
+            info(f"[dry-run] would install dji4g from {DJI4G_INSTALL_URL}")
+            return
+        info("Installing the dji4g backend ...")
+        script = run(["curl", "-fsSL", DJI4G_INSTALL_URL], timeout=120)
+        if not script.ok or not script.out.strip():
+            raise InstallError(
+                "Could not download the dji4g installer. "
+                f"Install it manually:\n  curl -fsSL {DJI4G_INSTALL_URL} | sh"
+            )
+        result = run(["sh"], timeout=600, input_text=script.out)
+        if not result.ok or not dji4g_installed():
+            raise InstallError(
+                "dji4g installation failed. Check the network and install it manually:\n"
+                f"  curl -fsSL {DJI4G_INSTALL_URL} | sh"
+            )
+
+    def step_apn(self) -> None:
+        if self.dry_run:
+            info(f"[dry-run] would save APN '{self.apn}' to {apn_config_path()}")
+        elif save_apn(self.apn):
+            info(f"Saved APN '{self.apn}' to {apn_config_path()}")
+        else:
+            warn(f"Could not save the APN to {apn_config_path()}; "
+                 "the front-end will still default to it.")
+
+        if not self.apply_apn_now:
+            return
+        if not dji4g_installed():
+            warn("dji4g not found, skipping APN application.")
+            return
+        if self.dry_run:
+            info(f"[dry-run] would apply APN '{self.apn}' and reboot the module")
+            return
+        info(f"Applying APN '{self.apn}' to the module ...")
+        result = run_dji4g(["at", f'AT+QICSGP=1,1,"{self.apn}","","",0'], timeout=45)
+        if not result.ok:
+            warn("Could not set the APN via AT command; set it later with: "
+                 f"dji4ghub.py apn --set {self.apn} --apply")
+            return
+        info("Rebooting the module to apply the APN ...")
+        run_dji4g(["at", "AT+CFUN=1,1"], timeout=45)
+        time.sleep(5)
+
+    def step_deploy(self) -> None:
+        source = Path(__file__).resolve()
+        if source == APP_SCRIPT:
+            info("Already running from the installed location, skipping copy.")
+            return
+        if self.dry_run:
+            info(f"[dry-run] would install {source} -> {APP_SCRIPT}")
+            return
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, APP_SCRIPT)
+        os.chmod(APP_SCRIPT, 0o755)
+        wrappers = [(MENU_WRAPPER, render_menu_wrapper()),
+                    (CLI_WRAPPER, render_cli_wrapper())]
+        if self.with_gui:
+            wrappers.insert(0, (GUI_WRAPPER, render_gui_wrapper()))
+        for path, content in wrappers:
+            path.write_text(content, encoding="utf-8")
+            os.chmod(path, 0o755)
+        info(f"Installed application to {APP_DIR}")
+
+    def step_sudoers(self, user: str) -> None:
+        if not self.with_gui:
+            info("CLI-only install: no passwordless sudo rule needed.")
+            return
+        if self.dry_run:
+            info(f"[dry-run] would write {SUDOERS_FILE}")
+            return
+        SUDOERS_DIR.mkdir(parents=True, exist_ok=True)
+        # Validate in a temp file before touching the real one, so a syntax
+        # error can never leave the system with a broken sudoers.d entry.
+        handle, temp_name = tempfile.mkstemp(dir=SUDOERS_DIR, prefix=".dji4g-hub.")
+        os.close(handle)
+        temp = Path(temp_name)
+        try:
+            temp.write_text(render_sudoers(user), encoding="utf-8")
+            os.chmod(temp, 0o440)
+            check = run(["visudo", "-cf", str(temp)], timeout=30)
+            if not check.ok:
+                warn("sudoers syntax check failed; not installing the rule.")
+                return
+            os.replace(temp, SUDOERS_FILE)
+        finally:
+            temp.unlink(missing_ok=True)
+        info(f"Installed scoped sudo rule for '{user}' ({SUDOERS_FILE}).")
+
+    def step_icons(self, user: str) -> None:
+        if not self.with_gui:
+            return
+        self._write(ICON_FILE, ICON_SVG, 0o644, owner=user)
+
+    def step_desktop(self, user: str) -> None:
+        if not self.with_gui:
+            return
+        desktop = real_home() / "Desktop" / f"{APP_NAME}.desktop"
+        self._write(desktop, render_desktop(self.apn), 0o755, owner=user)
+        self._write(SYSTEM_DESKTOP, render_desktop(self.apn), 0o644)
+        if not self.dry_run:
+            info(f"Installed desktop launcher: {desktop}")
+
+    def run_all(self) -> None:
+        user = real_user()
+        self.step_signature()
+        for label, action in (
+            ("Step 1/6: system dependencies", self.step_dependencies),
+            ("Step 2/6: dji4g backend", self.step_dji4g),
+            ("Step 3/6: application payload", self.step_deploy),
+            ("Step 4/6: APN configuration", self.step_apn),
+            ("Step 5/6: passwordless sudo", lambda: self.step_sudoers(user)),
+            ("Step 6/6: icon and desktop entry", lambda: self._icons_and_desktop(user)),
+        ):
+            info(label)
+            action()
+        self.report()
+
+    def _icons_and_desktop(self, user: str) -> None:
+        self.step_icons(user)
+        self.step_desktop(user)
+
+    def report(self) -> None:
+        print()
+        info("Deployment complete.")
+        print()
+        print("  Usage:")
+        if self.with_gui:
+            print("    - Double-click the desktop icon 'DJI 4G Hub'")
+            print("    - Or run: dji4g-gui")
+            print("    - Or search 'DJI 4G Hub' in the application menu")
+        print("    - Text menu: dji4g-menu   (or dji4ghub menu)")
+        print()
+        print(f"  APN: {self.apn}")
+        print()
+        print("  GUI command mapping:")
+        print("    Connect     -> sudo dji4g connect --route")
+        print("    Disconnect  -> sudo dji4g disconnect")
+        print("    Status      -> sudo dji4g status")
+        print("    Device Info -> sudo dji4g info")
+        print("    Signal      -> sudo dji4g signal")
+        print()
+        if self.with_gui:
+            print("  Note: the passwordless sudo rule applies ONLY to the dji4g")
+            print("        command; it does not expand privileges for anything else.")
+            print()
+        if self.apply_apn_now:
+            info("The module was rebooted to apply the APN.")
+        info("First time here? Run the ECM setup once, then replug the dongle:")
+        print("    sudo dji4ghub ecm     (or Option 0 in the text menu)")
+
+
+# --------------------------------------------------------------------------- #
+# Modem operations shared by the GUI and the menu
+# --------------------------------------------------------------------------- #
+
+
+def ecm_setup(reader=None, noninteractive: bool = False) -> Result:
+    """Switch the dongle out of DJI's private USB mode into ECM.
+
+    `reader` is an optional callable receiving each progress line, so the GUI
+    can stream output while the menu prints it.  `noninteractive` makes the
+    sudo calls fail fast instead of waiting for a password on a dead terminal.
+    """
+    emit = reader or (lambda line: print(line))
+    steps = (
+        (["at", 'AT+QCFG="usbnet",1'], "Set USB mode to ECM"),
+        (["at", f'AT+QCFG="usbid",{QTEL_USBID}'], "Set USB ID to Quectel EC25 (2C7C:0125)"),
+        (["at", "AT+CFUN=1,1"], "Reboot module"),
+    )
+    emit("--- First-Time ECM Setup ---")
+    last = Result(0, "")
+    for index, (args, label) in enumerate(steps, 1):
+        emit(f"[{index}/3] {label} ...")
+        last = run_dji4g(args, timeout=45, noninteractive=noninteractive)
+        emit(last.out.strip() or "(no output)")
+        if not last.ok and index == 1:
+            emit("ERROR: Could not switch to ECM mode. Is the dongle connected?")
+            return last
+        if not last.ok and index == 2:
+            emit("WARNING: Could not set the USB ID; you may need to do it manually.")
+    emit("Setup commands sent.")
+    emit("IMPORTANT: physically unplug and replug the dongle so the system "
+         "re-detects it in ECM mode.")
+    return last
+
+
+def apply_apn(apn: str, emit=None) -> bool:
+    """Set the PDP context APN and reboot the module.  True on success."""
+    emit = emit or (lambda line: print(line))
+    emit(f'[1/2] Setting APN to "{apn}" ...')
+    result = run_dji4g(["at", f'AT+QICSGP=1,1,"{apn}","","",0'], timeout=45)
+    emit(result.out.strip() or "(no output)")
+    if not result.ok:
+        emit("ERROR: Could not set the APN.")
+        return False
+    emit("[2/2] Rebooting module to apply ...")
+    result = run_dji4g(["at", "AT+CFUN=1,1"], timeout=45)
+    emit(result.out.strip() or "(no output)")
+    emit("APN set. The module is rebooting - wait about 10 seconds, then connect.")
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# CLI menu
+# --------------------------------------------------------------------------- #
+
+
+def ask_apn(default: str) -> str:
+    print(f"  Examples: {APN_EXAMPLES}")
+    try:
+        answer = input(f"APN [{default}]: ").strip()
+    except EOFError:
+        answer = ""
+    if not answer:
+        return default
+    if not valid_apn(answer):
+        print(f"  Invalid APN '{answer}' - using {default}.")
+        return default
+    return answer
+
+
+def menu_ask_apn_init() -> str:
+    saved = load_saved_apn()
+    if saved:
+        return saved
+    suggestion = DEFAULT_APN
+    detected = detect_sim_apn(interactive=True)
+    if detected:
+        telco, apn = detected
+        suggestion = apn
+        print(f"Detected {telco} SIM - suggesting APN: {apn}")
+    chosen = ask_apn(suggestion)
+    if not save_apn(chosen):
+        print(f"  (Could not save the APN; it applies for this session only.)")
+    return chosen
+
+
+def menu_loop(apn: str | None = None) -> int:
+    if not dji4g_installed():
+        error("dji4g is not installed.")
+        print(f"  Install it with:\n    curl -fsSL {DJI4G_INSTALL_URL} | sh", file=sys.stderr)
+        return 1
+
+    current = apn or menu_ask_apn_init()
+    interactive = sys.stdin.isatty()
+
+    while True:
+        if interactive:
+            print("\033[2J\033[H", end="")
+        print("=========================================")
+        print("      DJI 4G DONGLE CONTROL PANEL        ")
+        print("=========================================")
+        print(" 0) First-Time Setup (Switch to ECM Mode)")
+        print(" 1) Connect (Set as Default Route)")
+        print(" 2) Disconnect")
+        print(" 3) Check Status")
+        print(" 4) Device Info (IMEI, Model)")
+        print(" 5) Signal Strength")
+        print(" 6) Send SMS")
+        print(" 7) Run Diagnostic Test")
+        print(f" 8) Set APN ({current}) & Reboot Module")
+        print(" 9) Exit")
+        print("=========================================")
+
+        if _usb_mode_state() is False:
+            print(" !  Hint: the dongle may not be in ECM mode.")
+            print("    If commands fail, run Option 0 (First-Time Setup).")
+
+        try:
+            choice = input("Select an option [0-9]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+
+        if choice == "0":
+            ecm_setup()
+            _pause()
+        elif choice in {"1", "2", "3", "4", "5", "7"}:
+            args = {
+                "1": ["connect", "--route"],
+                "2": ["disconnect"],
+                "3": ["status"],
+                "4": ["info"],
+                "5": ["signal"],
+                "7": ["debug", "connectivity"],
+            }[choice]
+            print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
+            result = run_dji4g(args)
+            print(result.out.strip() or "(no output)")
+            print("---------------------------------")
+            _pause()
+        elif choice == "6":
+            try:
+                number = input("Enter recipient phone number (e.g., +60123456789): ").strip()
+                message = input("Enter message text: ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 0
+            print(f"--- Executing: sudo dji4g sms send {number} ---")
+            result = run_dji4g(["sms", "send", number, message])
+            print(result.out.strip() or "(no output)")
+            print("---------------------------------")
+            _pause()
+        elif choice == "8":
+            print(f"\nCurrent APN: {current}")
+            suggestion = current
+            detected = detect_sim_apn(interactive=True)
+            if detected:
+                telco, apn = detected
+                suggestion = apn
+                print(f"Detected {telco} SIM.")
+            current = ask_apn(suggestion)
+            if not save_apn(current):
+                print("  (Could not save the APN; it applies for this session only.)")
+            apply_apn(current)
+            _pause()
+        elif choice == "9":
+            print("Exiting. Goodbye!")
+            return 0
+        else:
+            print("Invalid option. Please try again.")
+
+
+def _pause() -> None:
+    if not sys.stdin.isatty():
+        return
+    try:
+        input("\nPress ENTER to return to the menu...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
+def _usb_mode_state() -> bool | None:
+    """Probe `AT+QCFG="usbnet"` for ECM mode: True, False, or None if unknown.
+
+    None means sudo could not run without a password, so we cannot tell - in
+    that case the menu stays quiet rather than printing a misleading hint.
+    """
+    result = run_dji4g(["at", 'AT+QCFG="usbnet"'], timeout=15, noninteractive=True)
+    if result.ok:
+        return bool(re.search(r'usbnet.*\b1\b', result.out))
+    lowered = result.out.lower()
+    if any(token in lowered for token in ("password", "terminal is required", "not installed")):
+        return None
+    return False
+
+
+# --------------------------------------------------------------------------- #
+# Tkinter GUI
+# --------------------------------------------------------------------------- #
+
+
+def run_gui(apn: str | None = None) -> int:
+    try:
+        import tkinter as tk
+        from tkinter import messagebox, scrolledtext, ttk
+    except ImportError:
+        error("Tkinter is not installed. Install it with: sudo apt-get install python3-tk")
+        return 1
+
+    # Make sure the backend is on PATH even under a minimal desktop session.
+    os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin:" + os.environ.get("PATH", "")
+    default_apn = apn or load_saved_apn() or DEFAULT_APN
+
+    class DJI4GHub:
+        def __init__(self, root):
+            self.root = root
+            self.root.title("DJI 4G Management Hub")
+            self.root.geometry("620x640")
+            self.root.minsize(520, 560)
+
+            style = ttk.Style()
+            style.theme_use("clam")
+
+            ttk.Label(root, text="DJI 4G Dongle Control Panel",
+                      font=("Arial", 15, "bold")).pack(pady=(12, 6))
+
+            btn_frame = ttk.Frame(root)
+            btn_frame.pack(pady=6)
+            buttons = [
+                ("Connect", self.on_connect, 0, 0),
+                ("Disconnect", self.on_disconnect, 0, 1),
+                ("Status", self.on_status, 0, 2),
+                ("Device Info", self.on_info, 1, 0),
+                ("Signal", self.on_signal, 1, 1),
+                ("Clear Log", self.clear_log, 1, 2),
+            ]
+            for text, cmd, row, col in buttons:
+                ttk.Button(btn_frame, text=text, command=cmd, width=14).grid(
+                    row=row, column=col, padx=4, pady=4)
+
+            apn_frame = ttk.Frame(root)
+            apn_frame.pack(pady=(8, 0))
+            ttk.Label(apn_frame, text="APN:").grid(row=0, column=0, padx=(0, 4))
+            self.apn_var = tk.StringVar(value=default_apn)
+            ttk.Entry(apn_frame, textvariable=self.apn_var, width=20).grid(
+                row=0, column=1, padx=4)
+            ttk.Button(apn_frame, text="Set APN", command=self.on_set_apn,
+                       width=12).grid(row=0, column=2, padx=4)
+
+            tk.Label(
+                root,
+                text="Examples - CelcomDigi: diginet . Celcom legacy: celcom3g . "
+                     "Maxis: internet / unet . U Mobile: my3g . Yes: yesnet . "
+                     "unifi: Unifi . Tune Talk: tunetalk",
+                font=("Arial", 8), fg="#555555", wraplength=560, justify="left",
+            ).pack(pady=(2, 0))
+
+            ttk.Button(root, text="First-Time ECM Setup",
+                       command=self.on_ecm_setup, width=30).pack(pady=(8, 4))
+
+            self.log_area = scrolledtext.ScrolledText(
+                root, wrap=tk.WORD, width=72, height=16,
+                font=("Courier", 9), state="normal")
+            self.log_area.pack(pady=(8, 10), padx=12, fill=tk.BOTH, expand=True)
+            self._append_log("DJI 4G Hub ready. Click a button above to begin.")
+
+        # -- output ---------------------------------------------------- #
+
+        def _append_log(self, text: str) -> None:
+            self.log_area.insert(tk.END, text.rstrip("\n") + "\n")
+            self.log_area.see(tk.END)
+
+        def _log_main(self, text: str) -> None:
+            self.root.after(0, self._append_log, text)
+
+        # -- command execution ----------------------------------------- #
+
+        def _run_command(self, args, timeout=60):
+            return run_dji4g(args, timeout=timeout, noninteractive=True)
+
+        def _execute(self, args):
+            result = self._run_command(args)
+            self._log_main(result.out.strip() or "(Command executed, no output)")
+
+        def _run_async(self, args):
+            self._append_log(f"--- Executing: sudo dji4g {' '.join(args)} ---")
+            import threading
+            threading.Thread(target=self._execute, args=(args,), daemon=True).start()
+
+        def _run_in_thread(self, fn, *args):
+            import threading
+            threading.Thread(target=fn, args=args, daemon=True).start()
+
+        # -- APN ------------------------------------------------------- #
+
+        def on_set_apn(self):
+            apn = self.apn_var.get().strip()
+            if not valid_apn(apn):
+                messagebox.showerror(
+                    "Set APN",
+                    "Enter a valid APN - letters, digits, dots or hyphens only.\n"
+                    "Example: diginet", parent=self.root)
+                return
+            if not messagebox.askyesno(
+                "Set APN",
+                f'Set the APN to "{apn}" and reboot the module?', parent=self.root):
+                return
+            self._run_in_thread(self._run_apn_sequence, apn)
+
+        def _run_apn_sequence(self, apn):
+            self._log_main(f'--- Set APN: {apn} ---')
+            ok = apply_apn(apn, emit=self._log_main)
+            save_apn(apn)
+            if ok:
+                self.root.after(0, lambda: messagebox.showinfo(
+                    "Set APN",
+                    f'APN set to "{apn}".\n\n'
+                    "The module is rebooting - wait about 10 seconds, then click Connect.",
+                    parent=self.root))
+            else:
+                self.root.after(0, lambda: messagebox.showerror(
+                    "Set APN",
+                    "Could not set the APN.\n\n"
+                    "Check that the dongle is connected:\n  sudo dji4g status",
+                    parent=self.root))
+
+        # -- ECM setup ------------------------------------------------- #
+
+        def on_ecm_setup(self):
+            if not messagebox.askyesno(
+                "First-Time ECM Setup",
+                "Switch the dongle into ECM mode?\n\n"
+                "This sends three AT commands:\n"
+                '  AT+QCFG="usbnet",1          (ECM mode)\n'
+                '  AT+QCFG="usbid",11388,293   (Quectel EC25 USB ID)\n'
+                "  AT+CFUN=1,1                 (reboot module)\n\n"
+                "Run this only once per dongle.\n"
+                "You must unplug and replug the dongle afterwards.",
+                icon="warning", parent=self.root):
+                return
+            self._run_in_thread(self._run_ecm_sequence)
+
+        def _run_ecm_sequence(self):
+            ok = ecm_setup(reader=self._log_main, noninteractive=True).ok
+            if ok:
+                self.root.after(0, lambda: messagebox.showinfo(
+                    "ECM Setup",
+                    "Setup commands sent.\n\n"
+                    "IMPORTANT: unplug and replug the DJI dongle now so the "
+                    "system re-detects it in ECM mode.", parent=self.root))
+            else:
+                self.root.after(0, lambda: messagebox.showerror(
+                    "ECM Setup",
+                    "Could not switch the dongle to ECM mode.\n\n"
+                    "Check the connection and try again:\n"
+                    "  sudo dji4g status\n  lsusb", parent=self.root))
+
+        # -- buttons --------------------------------------------------- #
+
+        def on_connect(self):
+            self._run_async(["connect", "--route"])
+
+        def on_disconnect(self):
+            self._run_async(["disconnect"])
+
+        def on_status(self):
+            self._run_async(["status"])
+
+        def on_info(self):
+            self._run_async(["info"])
+
+        def on_signal(self):
+            self._run_async(["signal"])
+
+        def clear_log(self):
+            self.log_area.delete(1.0, tk.END)
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as exc:
+        error(f"Cannot open a display: {exc}")
+        error("The GUI needs a graphical session. Use the text menu instead:")
+        error("  dji4ghub.py menu")
+        return 1
+    try:
+        DJI4GHub(root)
+        root.mainloop()
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# Command line
+# --------------------------------------------------------------------------- #
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dji4ghub.py",
+        description="Manage a DJI 4G dongle on Linux (front-end for dji4g).",
+        epilog="Run 'dji4ghub.py install' once, then 'dji4g-gui' or 'dji4g-menu'.",
+    )
+    parser.add_argument("--version", action="version", version=f"dj4ghub {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    install = sub.add_parser("install", help="deploy the hub to /opt/dji4g-hub")
+    install.add_argument("--target", choices=("generic", "raspberry-pi", "cardputer-zero"),
+                         default="generic", help="preset for the target device")
+    install.add_argument("--apn", help=f"APN to configure (default: {DEFAULT_APN})")
+    install.add_argument("--apply-apn", action="store_true",
+                         help="push the APN to the modem now (CelcomDigi preset did this)")
+    install.add_argument("--gui", dest="with_gui", action="store_true", default=None,
+                         help="deploy the Tkinter GUI (default, except cardputer-zero)")
+    install.add_argument("--no-gui", dest="with_gui", action="store_false",
+                         help="deploy the CLI menu only")
+    install.add_argument("--dry-run", action="store_true",
+                         help="print the plan without changing anything")
+    install.add_argument("--yes", "-y", action="store_true",
+                         help="never prompt; use defaults")
+
+    gui = sub.add_parser("gui", help="run the Tkinter GUI")
+    gui.add_argument("--apn", help="initial APN shown in the box")
+
+    menu = sub.add_parser("menu", help="run the text menu")
+    menu.add_argument("--apn", help="skip the APN prompt")
+
+    apn_cmd = sub.add_parser("apn", help="show or set the APN")
+    group = apn_cmd.add_mutually_exclusive_group()
+    group.add_argument("--set", metavar="APN", help="set and save a new APN")
+    group.add_argument("--show", action="store_true", help="print the current APN")
+    apn_cmd.add_argument("--apply", action="store_true",
+                         help="push the APN to the modem and reboot it")
+    apn_cmd.add_argument("--detect", action="store_true",
+                         help="read the SIM and suggest an APN")
+
+    sub.add_parser("ecm", help="switch the dongle into ECM mode (first-time setup)")
+    return parser
+
+
+def cmd_install(args) -> int:
+    if not args.dry_run and not is_root():
+        if not shutil.which("sudo"):
+            error("install must run as root.")
+            return 1
+        info("Re-running with sudo ...")
+        script = os.path.abspath(sys.argv[0])
+        os.execvp("sudo", ["sudo", sys.executable, script, *sys.argv[1:]])
+        return 1  # unreachable
+
+    with_gui = args.with_gui
+    if with_gui is None:
+        with_gui = args.target != "cardputer-zero"
+
+    try:
+        apn = resolve_apn(args.apn, ask=not args.yes)
+        installer = Installer(apn=apn, with_gui=with_gui, target=args.target,
+                              dry_run=args.dry_run, apply_apn_now=args.apply_apn)
+        installer.run_all()
+    except InstallError as exc:
+        error(str(exc))
+        return 1
+    except PermissionError as exc:
+        error(f"Permission denied: {exc}")
+        error("Run the installer with sudo.")
+        return 1
+    except KeyboardInterrupt:
+        print()
+        warn("Installation cancelled.")
+        return 130
+    return 0
+
+
+def cmd_apn(args) -> int:
+    if args.detect:
+        detected = detect_sim_apn(interactive=sys.stdin.isatty())
+        if not detected:
+            warn("Could not identify the SIM; no suggestion available.")
+            return 1
+        telco, apn = detected
+        info(f"Detected {telco} SIM - suggested APN: {apn}")
+        return 0
+
+    if args.set:
+        if not valid_apn(args.set):
+            error(f"Invalid APN '{args.set}'.")
+            return 2
+        if not save_apn(args.set):
+            warn("Could not save the APN for this user.")
+        else:
+            info(f"Saved APN '{args.set}' to {apn_config_path()}")
+        if args.apply and not apply_apn(args.set):
+            return 1
+        return 0
+
+    current = load_saved_apn() or DEFAULT_APN
+    print(current)
+    if args.apply and not apply_apn(current):
+        return 1
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    command = args.command or "menu"
+    # Subcommand options are absent when no command was given.
+    apn = getattr(args, "apn", None)
+
+    if command == "install":
+        return cmd_install(args)
+    if command == "gui":
+        return run_gui(apn)
+    if command == "menu":
+        return menu_loop(apn)
+    if command == "apn":
+        return cmd_apn(args)
+    if command == "ecm":
+        return 0 if ecm_setup().ok else 1
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

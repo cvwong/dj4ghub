@@ -2,10 +2,21 @@
 
 A lightweight toolkit for managing the **DJI 4G Dongle (1st generation)** on Linux — designed for small single-board computers like the **Cardputer Zero**, **uConsole**, and **Raspberry Pi**.
 
-Two front-ends, one backend — both wrap the powerful [`dji4g`](https://github.com/flxxyz/dji-4g-modem) toolbox:
+One Python file, two front-ends, one backend. Everything wraps the powerful [`dji4g`](https://github.com/flxxyz/dji-4g-modem) toolbox:
 
 - 📟 **Text-based CLI menu** — runs in any terminal, no GUI or desktop environment required (Cardputer Zero and other headless devices).
-- 🖼️ **Tkinter GUI hub** — deployed by the one-click installer `install_dji4g_hub.sh`, with a desktop icon and pre-configured `sudo` permissions (Raspberry Pi / uConsole).
+- 🖼️ **Tkinter GUI hub** — with a desktop icon and pre-configured `sudo` permissions (Raspberry Pi / uConsole).
+
+```
+dji4ghub.py
+├── install   deploy the hub (/opt/dji4g-hub): dependencies, dji4g, icon, desktop entry, sudo rule
+├── gui       run the graphical hub
+├── menu      run the text menu
+├── apn       show / set / detect the APN
+└── ecm       switch the dongle into ECM mode (first-time setup)
+```
+
+**Standard library only** — no `pip install`, no virtualenv on the device. `python3` is the sole runtime dependency (plus `python3-tk` for the GUI, which the installer adds).
 
 ---
 
@@ -16,9 +27,9 @@ Two front-ends, one backend — both wrap the powerful [`dji4g`](https://github.
 - ✉️ **Send SMS** directly from the dongle *(CLI only)*
 - 🧪 **Built-in connectivity diagnostic** *(CLI only)*
 - ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter *(CLI & GUI)*
-- 🇲🇾 **CelcomDigi APN variant** — pre-configured for Malaysian CelcomDigi Gadget SIMs (`diginet`) *(CLI & GUI)*
+- 🇲🇾 **CelcomDigi APN** — defaults to Malaysian CelcomDigi Gadget SIMs (`diginet`), overridable *(CLI & GUI)*
 - 📡 **SIM auto-detect** — reads the SIM's IMSI and pre-selects the matching APN for major Malaysian carriers, still overridable *(CLI & GUI)*
-- 🔧 **Editable APN** — type or pick your carrier's APN: the GUI applies it in one click, and the CLI menu asks on first run and remembers it. Malaysian telco examples are shown in both *(CLI & GUI)*
+- 🔧 **Editable APN** — the GUI has an APN box; the CLI menu asks on first run. Both read and write the same saved value
 - 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet *(CLI only)*
 
 ---
@@ -27,30 +38,32 @@ Two front-ends, one backend — both wrap the powerful [`dji4g`](https://github.
 
 ```
 dj4ghub/
-├── install_dji4g_hub.sh                                    # Generic installer (no APN pre-set)
-└── variants/
-    ├── raspberry-pi/
-    │   └── install_dji4g_hub_celcomdigi.sh                 # GUI installer + desktop icon
-    └── cardputer-zero/
-        └── install_dji4g_hub_celcomdigi_cardputer-zero.sh  # CLI menu for Cardputer Zero
+├── dji4ghub.py              # the whole toolkit: installer, GUI, CLI menu
+├── tests/
+│   └── test_dji4ghub.py     # unit tests for the pure logic (dev only)
+└── README.md
 ```
 
-| File | Target Device | Description |
+Front-ends are selected by subcommand or by target, not by separate copies of the script:
+
+| Command | Target Device | Description |
 | :--- | :--- | :--- |
-| `install_dji4g_hub.sh` | Any Linux SBC | Generic installer — Tkinter GUI hub, no APN pre-set |
-| `variants/raspberry-pi/install_dji4g_hub_celcomdigi.sh` | Raspberry Pi / uConsole | GUI hub (Tkinter) + desktop icon, CelcomDigi APN (`diginet`) |
-| `variants/cardputer-zero/install_dji4g_hub_celcomdigi_cardputer-zero.sh` | Cardputer Zero | Text-based CLI menu, CelcomDigi APN (`diginet`) |
+| `install` | Raspberry Pi / uConsole | GUI hub + desktop icon + APN (`diginet`) |
+| `install --target cardputer-zero` | Cardputer Zero | Text CLI menu only |
+| `install --no-gui` | Any headless Linux | CLI menu only, no desktop integration |
+| `gui` / `menu` | — | Run a front-end directly |
 
 ---
 
 ## 🔧 Requirements
 
 - **OS:** Raspberry Pi OS / Debian 12 (Bookworm) or 13 (Trixie), or a compatible Linux distro on ARM64 / ARMHF
+- **Runtime:** `python3` (3.8+; the distro package is fine)
 - **Hardware:**
   - DJI 4G Dongle (1st generation) — internally a **Quectel EG25-G** module
   - A working **USB host port** (on the Cardputer Zero, use the **USB-A** port with the Host/Slave switch set to **Host**)
   - A **physical nano-SIM card** (eSIM is *not* supported on the 1st-gen dongle)
-- **Backend tool:** [`dji4g`](https://github.com/flxxyz/dji-4g-modem) — install with the one-liner below
+- **Backend tool:** [`dji4g`](https://github.com/flxxyz/dji-4g-modem) — the installer adds it, or install it yourself:
 
 ```bash
 curl -fsSL https://dji-4g-modem.sao.sh/install.sh | sh
@@ -61,26 +74,32 @@ curl -fsSL https://dji-4g-modem.sao.sh/install.sh | sh
 ## 🚀 Quick Start
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/cvwong/dj4ghub.git
-cd dj4ghub
+# 1. Download the toolkit
+curl -fsSL https://raw.githubusercontent.com/cvwong/dj4ghub/main/dji4ghub.py -o install.py
 
-# 2. Make the script executable
-chmod +x install_dji4g_hub.sh
-
-# 3. Run it
-./install_dji4g_hub.sh
+# 2. Run the installer (it will ask for your APN)
+sudo python3 install.py install
 ```
 
-> **APN:** the installer asks for your APN — press **Enter** to keep `diginet` (CelcomDigi), or type another value from the table below. Your choice pre-fills the GUI's APN box.
+> **Why download first?** `curl … | python3 -` feeds the script through stdin, and the installer needs stdin for the APN prompt. Downloading first keeps the interactive setup working. Use `--apn diginet --yes` to run fully unattended.
 
-> **First time (ECM mode)?** Run **Option 0 — First-Time Setup** in the CLI menu, or click **First-Time ECM Setup** in the GUI hub. When prompted, **physically unplug and replug** the dongle so the system re-detects it.
+For the Cardputer Zero (no desktop), install the text menu instead:
+
+```bash
+sudo python3 install.py install --target cardputer-zero
+```
+
+> **APN:** the installer asks for it — press **Enter** to keep `diginet` (CelcomDigi), or type another value from the table below. If the dongle is plugged in, your SIM is read first and the matching APN is suggested.
+
+> **Commands:** the installer puts `dji4ghub`, `dji4g-gui` and `dji4g-menu` in `/usr/local/bin`, so the commands in this README work from any directory.
+
+> **First time (ECM mode)?** Run `sudo dji4ghub ecm` (or **Option 0** in the text menu, or **First-Time ECM Setup** in the GUI). When prompted, **physically unplug and replug** the dongle so the system re-detects it.
 
 ---
 
 ## 🖥️ CLI Menu Overview
 
-Shown by the Cardputer Zero CLI variant. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
+Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
 
 ```
 =========================================
@@ -103,7 +122,7 @@ Shown by the Cardputer Zero CLI variant. The GUI hub offers the same core action
 
 ## ⚙️ First-Time Setup (ECM Mode)
 
-The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup (**CLI menu, Option 0**, or the GUI's **First-Time ECM Setup** button) performs three AT commands:
+The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup (**`dji4ghub ecm`**, **Option 0** in the menu, or the GUI's **First-Time ECM Setup** button) performs three AT commands:
 
 | Step | AT Command | Purpose |
 | :--- | :--- | :--- |
@@ -119,11 +138,18 @@ These settings are **saved to the module's NVRAM** — you only need to do this 
 
 ### APN Settings
 
-Both installers ask for the APN during setup — press **Enter** to keep `diginet`, or type your carrier's value. The CelcomDigi variant applies it immediately and both pre-fill the GUI's **APN** box.
+The installer asks for the APN during setup — press **Enter** to keep `diginet`, or type your carrier's value. With the dongle connected it first reads the IMSI and proposes the matching APN for Malaysian carriers — Digi `diginet`, Celcom `celcom3g`, Maxis `internet`, U Mobile `my3g`, Yes `yesnet`, unifi `Unifi`, Tune Talk `tunetalk`. Detection is best-effort: it needs the dongle present, and MVNOs that share a host network's MNC are detected as the host (e.g. an XOX SIM on Celcom suggests `celcom3g`), so override manually if needed.
 
-The scripts also try to detect the SIM: with the dongle connected, they read the IMSI and propose the matching APN for Malaysian carriers — Digi `diginet`, Celcom `celcom3g`, Maxis `internet`, U Mobile `my3g`, Yes `yesnet`, unifi `Unifi`, Tune Talk `tunetalk`. Detection is best-effort: it needs the dongle present, and MVNOs that share a host network's MNC are detected as the host (e.g. an XOX SIM on Celcom suggests `celcom3g`), so override manually if needed.
+The choice is saved once, to `~/.config/dji4g-hub/apn` (`$XDG_CONFIG_HOME` honoured), and **both front-ends read that same file**. Change it at any time:
 
-The CLI menu asks for the APN on its first run and saves it to `~/.config/dji4g-hub/apn`. **Option 8** changes it at any time — it re-checks the SIM, applies the new APN and reboots the module. In the GUI, edit the **APN** field and click **Set APN**.
+```bash
+dji4ghub apn --show                 # current value
+dji4ghub apn --detect               # what the SIM suggests
+dji4ghub apn --set celcom3g         # save a new one
+sudo dji4ghub apn --set celcom3g --apply   # save, push to modem, reboot it
+```
+
+In the GUI, edit the **APN** field and click **Set APN**. In the menu, use **Option 8**, which re-checks the SIM, applies the new APN and reboots the module.
 
 The correct APN depends on your carrier and plan:
 
@@ -151,6 +177,7 @@ The Quectel EG25-G supports all bands used by CelcomDigi, Maxis, and U Mobile in
 - Set the physical **Host/Slave switch** to **Host**.
 - If your dongle is USB-C, use a **USB-C → USB-A adapter**.
 - Ensure your Cardputer Zero is running a Raspberry Pi OS image that supports USB host mode for the dongle's USB ID.
+- Install with `--target cardputer-zero` (or `--no-gui`) — the GUI needs a desktop session the Cardputer doesn't have.
 
 ---
 
@@ -158,18 +185,41 @@ The Quectel EG25-G supports all bands used by CelcomDigi, Maxis, and U Mobile in
 
 | Symptom | Likely Cause | Fix |
 | :--- | :--- | :--- |
-| `dji4g: command not found` | Backend not installed | Run the `curl` install one-liner above |
-| AT commands return nothing | ModemManager is holding the AT port | `sudo systemctl stop ModemManager` temporarily, or check `sudo mmcli -L` |
-| `dji4g status` shows "not found" | Dongle not in ECM mode | Run **Option 0** (First-Time Setup), then unplug/replug |
+| `dji4g: command not found` | Backend not installed | `curl -fsSL https://dji-4g-modem.sao.sh/install.sh \| sh` |
+| `AT commands return nothing` | ModemManager is holding the AT port | `sudo systemctl stop ModemManager` temporarily, or check `sudo mmcli -L` |
+| `dji4g status` shows "not found" | Dongle not in ECM mode | Run `sudo dji4ghub ecm`, then unplug/replug |
 | `usb0` never appears | Wrong USB mode | Confirm with `sudo dji4g at 'AT+QCFG="usbnet"'` — should return `usbnet=1` |
-| Connects but no internet | Wrong APN | Set the correct APN (see CelcomDigi table above) |
-| `sudo` asks for a password each time | No NOPASSWD rule (this project's GUI script adds one; the CLI menu doesn't) | Configure `sudoers` or run the menu with `sudo` once |
+| Connects but no internet | Wrong APN | `dji4ghub apn --set <apn> --apply` |
+| GUI: "Cannot open a display" | No graphical session | Use the text menu: `dji4ghub menu` |
+| GUI buttons do nothing | No NOPASSWD rule, so `sudo -n` fails | Re-run `sudo dji4ghub install` (it installs the rule), or run the menu, which prompts for a password |
+| `sudo` asks for a password each time | No NOPASSWD rule (the installer adds one for the GUI; the menu prompts) | Configure `sudoers` or run the menu with `sudo` once |
+| `install` aborts on "permission denied" | Not run as root | `sudo dji4ghub install` |
+
+---
+
+## 🧪 Development
+
+The pure logic — APN validation, IMSI parsing and carrier lookup, the generated sudoers/desktop/wrapper files — is covered by unit tests that need no dongle:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install pytest
+python3 -m pytest tests/ -q
+```
+
+`pytest` is a development-only dependency; the shipped script imports nothing outside the standard library.
+
+To rehearse a deployment without touching the system:
+
+```bash
+python3 dji4ghub.py install --dry-run --apn diginet --yes
+```
 
 ---
 
 ## 📚 Background & Credits
 
-This project is a thin CLI wrapper around several fantastic community projects. None of the hard work is mine — I've simply stitched together a menu for small Linux devices:
+This project is a thin front-end around several fantastic community projects. None of the hard work is mine — I've simply stitched together a menu for small Linux devices:
 
 - **[`flxxyz/dji-4g-modem`](https://github.com/flxxyz/dji-4g-modem)** — the `dji4g` toolbox that does the heavy lifting (connect, SMS, AT commands, diagnostics)
 - **[`CdricZhang/dji-cellular-as-modem`](https://github.com/CdricZhang/dji-cellular-as-modem)** — reference Python scripts and udev rules for switching the dongle into modem mode
@@ -186,4 +236,4 @@ This project is **not affiliated with DJI**. Using the dongle outside DJI's ecos
 
 ## 📄 License
 
-MIT License — see [LICENSE](LICENSE) for details. (If you haven't added one yet, you can create it at https://choosealicense.com/licenses/mit/.)
+MIT License — see [LICENSE](LICENSE) for details.

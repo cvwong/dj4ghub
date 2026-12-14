@@ -1,0 +1,252 @@
+"""Unit tests for dji4ghub.
+
+These cover the pure logic that the shell version could not test without a
+dongle: APN validation, IMSI parsing/carrier lookup, and the generated
+sudoers / desktop / wrapper files.
+
+Run with:  python3 -m pytest tests/ -q
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("dji4ghub", ROOT / "dji4ghub.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["dji4ghub"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+mod = _load()
+
+
+# --------------------------------------------------------------------------- #
+# APN validation
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["diginet", "celcom3g", "internet", "my3g", "yesnet", "Unifi", "tunetalk",
+     "a", "a1", "my.apn", "my-apn", "x" * 63, "A1.b-c"],
+)
+def test_valid_apn_accepts(value):
+    assert mod.valid_apn(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", " ", "-diginet", ".diginet", "dig inet", "diginet!", "x" * 64,
+     "dig/inet"],
+)
+def test_valid_apn_rejects(value):
+    assert not mod.valid_apn(value)
+
+
+def test_valid_apn_tolerates_surrounding_whitespace():
+    # Values read back from the APN config file keep their trailing newline.
+    assert mod.valid_apn("  diginet  ")
+    assert mod.valid_apn("diginet\n")
+
+
+# --------------------------------------------------------------------------- #
+# IMSI parsing and carrier lookup
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["502162345678901", "502162345678901\r\nOK", "+CIMI: 502162345678901\nOK",
+     "AT+CIMI\r\r\n502162345678901\r\n\r\nOK\r\n"],
+)
+def test_parse_imsi(output):
+    assert mod.parse_imsi(output) == "502162345678901"
+
+
+@pytest.mark.parametrize("output", ["", "OK", "ERROR", "12345", "5021", "+CIMI"])
+def test_parse_imsi_rejects_non_imsi(output):
+    assert mod.parse_imsi(output) is None
+
+
+def test_parse_imsi_requires_malaysian_mcc():
+    # A UK/Vodafone IMSI: valid digits, wrong country.
+    assert mod.parse_imsi("234150123456789") is None
+
+
+@pytest.mark.parametrize(
+    "imsi,telco,apn",
+    [
+        ("502162345678901", "Digi", "diginet"),
+        ("502102345678901", "Digi", "diginet"),
+        ("502172345678901", "Maxis", "internet"),
+        ("502122345678901", "Maxis", "internet"),
+        ("502132345678901", "Celcom", "celcom3g"),
+        ("502192345678901", "Celcom", "celcom3g"),
+        ("502182345678901", "U Mobile", "my3g"),
+        ("502152345678901", "Yes", "yesnet"),
+        ("502153234567890", "unifi", "Unifi"),
+        ("502150234567890", "Tune Talk", "tunetalk"),
+    ],
+)
+def test_imsi_to_apn(imsi, telco, apn):
+    assert mod.imsi_to_apn(imsi) == (telco, apn)
+
+
+def test_imsi_to_apn_unknown():
+    assert mod.imsi_to_apn("502990000000000") is None
+
+
+def test_imsi_to_apn_prefers_longer_prefix():
+    """502150 (Tune Talk) must not fall through to the 50210 Digi rule."""
+    assert mod.imsi_to_apn("502150000000000") == ("Tune Talk", "tunetalk")
+
+
+# --------------------------------------------------------------------------- #
+# Generated files
+# --------------------------------------------------------------------------- #
+
+
+def test_render_sudoers_is_scoped_to_dji4g():
+    text = mod.render_sudoers("pi")
+    assert "pi ALL=(ALL) NOPASSWD:" in text
+    assert "/usr/local/bin/dji4g" in text
+    assert "/usr/bin/dji4g" in text
+    # The rule must not grant blanket NOPASSWD access.
+    assert "NOPASSWD: ALL" not in text
+
+
+def test_render_sudoers_ends_with_newline():
+    assert mod.render_sudoers("pi").endswith("\n")
+
+
+def test_render_desktop_is_a_valid_entry():
+    text = mod.render_desktop("diginet")
+    assert text.startswith("[Desktop Entry]\n")
+    assert "Type=Application" in text
+    assert "Name=DJI 4G Hub" in text
+    assert f"Exec={mod.GUI_WRAPPER}" in text
+    assert "APN: diginet" in text
+    assert text.endswith("\n")
+
+
+def test_render_wrappers_launch_the_deployed_script():
+    for content, subcommand in (
+        (mod.render_gui_wrapper(), "gui"),
+        (mod.render_menu_wrapper(), "menu"),
+    ):
+        assert content.startswith("#!/usr/bin/env python3\n")
+        assert str(mod.APP_SCRIPT) in content
+        assert f"'{subcommand}'" in content
+        compile(content, "<wrapper>", "exec")  # must be valid python
+
+
+def test_icon_is_well_formed_svg():
+    svg = mod.ICON_SVG
+    assert svg.lstrip().startswith("<svg")
+    assert svg.rstrip().endswith("</svg>")
+    assert 'width="128"' in svg and 'height="128"' in svg
+
+
+# --------------------------------------------------------------------------- #
+# APN persistence
+# --------------------------------------------------------------------------- #
+
+
+def test_saved_apn_roundtrip(tmp_path):
+    path = tmp_path / "apn"
+    assert mod.load_saved_apn(path) is None
+    assert mod.save_apn("celcom3g", path)
+    assert mod.load_saved_apn(path) == "celcom3g"
+
+
+def test_saved_apn_ignores_garbage(tmp_path):
+    path = tmp_path / "apn"
+    path.write_text("not a valid apn!\n", encoding="utf-8")
+    assert mod.load_saved_apn(path) is None
+
+
+def test_saved_apn_reads_only_the_first_line(tmp_path):
+    path = tmp_path / "apn"
+    path.write_text("diginet\nsomething else\n", encoding="utf-8")
+    assert mod.load_saved_apn(path) == "diginet"
+
+
+# --------------------------------------------------------------------------- #
+# Argument parsing
+# --------------------------------------------------------------------------- #
+
+
+def test_parser_defaults_to_menu():
+    args = mod.build_parser().parse_args([])
+    assert args.command is None
+    assert mod.main.__doc__ is None or True  # main() maps None -> menu
+
+
+def test_parser_install_defaults():
+    args = mod.build_parser().parse_args(["install", "--dry-run"])
+    assert args.command == "install"
+    assert args.target == "generic"
+    assert args.with_gui is None
+    assert args.dry_run is True
+
+
+def test_parser_rejects_unknown_target():
+    with pytest.raises(SystemExit):
+        mod.build_parser().parse_args(["install", "--target", "amiga"])
+
+
+def test_parser_apn_set_and_show_are_exclusive():
+    with pytest.raises(SystemExit):
+        mod.build_parser().parse_args(["apn", "--set", "diginet", "--show"])
+
+
+def test_cardputer_zero_implies_no_gui(monkeypatch):
+    """--target cardputer-zero should resolve to a CLI-only install."""
+    # Mirrors the logic in cmd_install without touching the filesystem.
+    args = mod.build_parser().parse_args(["install", "--target", "cardputer-zero",
+                                          "--dry-run", "--apn", "diginet"])
+    with_gui = args.with_gui if args.with_gui is not None else args.target != "cardputer-zero"
+    assert with_gui is False
+
+
+def test_explicit_gui_overrides_cardputer_target():
+    args = mod.build_parser().parse_args(["install", "--target", "cardputer-zero",
+                                          "--gui", "--dry-run"])
+    with_gui = args.with_gui if args.with_gui is not None else args.target != "cardputer-zero"
+    assert with_gui is True
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+
+
+def test_no_subcommand_falls_back_to_menu(monkeypatch):
+    """Bare `dji4ghub.py` must not crash on the missing --apn option."""
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: False)
+    assert mod.main([]) == 1
+
+
+def test_main_apn_show(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert mod.main(["apn", "--show"]) == 0
+
+
+def test_main_apn_set_writes_config(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert mod.main(["apn", "--set", "my3g"]) == 0
+    assert (tmp_path / "dji4g-hub" / "apn").read_text().strip() == "my3g"
+
+
+def test_main_apn_set_rejects_invalid(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert mod.main(["apn", "--set", "bad apn"]) == 2

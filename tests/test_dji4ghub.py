@@ -276,7 +276,9 @@ def test_find_at_port_probes_until_ok(monkeypatch):
     monkeypatch.setattr(mod, "probe_at", fake_probe)
     monkeypatch.setattr(mod, "_AT_PORT", None)
     assert mod.find_at_port() == "/dev/ttyUSB2"
-    assert probed == ["/dev/ttyUSB0", "/dev/ttyUSB2"]
+    # Highest-numbered node first: opening the lower diagnostic ports can
+    # block for seconds on real hardware.
+    assert probed == ["/dev/ttyUSB2"]
 
 
 def test_find_at_port_remembers_the_port(monkeypatch):
@@ -409,3 +411,49 @@ def test_parser_ecm_usbid_flag():
     assert args.command == "ecm"
     assert args.usbid is True
     assert mod.build_parser().parse_args(["ecm"]).usbid is False
+
+
+# --------------------------------------------------------------------------- #
+# AT port availability at boot
+# --------------------------------------------------------------------------- #
+
+
+def test_render_udev_rule(params=None):
+    rule = mod.render_udev_rule()
+    assert 'SUBSYSTEM=="usb"' in rule
+    assert 'ATTR{idVendor}=="2ca3"' in rule
+    assert 'ATTR{idProduct}=="4006"' in rule
+    assert "modprobe option" in rule
+    assert "2ca3 4006 ff" in rule
+    assert "option1/new_id" in rule
+
+
+def test_installer_dry_run_does_not_write_udev_rule(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(mod, "UDEV_RULE", tmp_path / "99-dji4g-hub.rules")
+    monkeypatch.setattr(mod, "run", lambda cmd, **kw: (calls.append(cmd), mod.Result(0, ""))[1])
+    inst = mod.Installer(apn=None, with_gui=False, target="cardputer-zero",
+                         dry_run=True)
+    inst._install_at_port_support()
+    assert not (tmp_path / "99-dji4g-hub.rules").exists()
+    assert calls == []
+
+
+def test_step_apn_resolves_after_install(monkeypatch, tmp_path):
+    monkeypatch.setattr(mod, "apn_config_path", lambda: tmp_path / "apn")
+    monkeypatch.setattr(mod, "resolve_apn", lambda explicit, ask=False: "internet")
+    inst = mod.Installer(apn=None, with_gui=False, target="cardputer-zero",
+                         dry_run=False)
+    inst.step_apn()
+    assert inst.apn == "internet"
+    assert (tmp_path / "apn").read_text().strip() == "internet"
+
+
+def test_step_apn_keeps_explicit_value(monkeypatch, tmp_path):
+    monkeypatch.setattr(mod, "apn_config_path", lambda: tmp_path / "apn")
+    def boom(explicit, ask=False):
+        raise AssertionError("should not resolve when APN is already known")
+    monkeypatch.setattr(mod, "resolve_apn", boom)
+    inst = mod.Installer(apn="celcom3g", with_gui=False, target="cardputer-zero")
+    inst.step_apn()
+    assert (tmp_path / "apn").read_text().strip() == "celcom3g"

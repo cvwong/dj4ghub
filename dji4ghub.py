@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -57,6 +57,7 @@ MENU_WRAPPER = BIN_DIR / "dji4g-menu"
 CLI_WRAPPER = BIN_DIR / "dji4ghub"
 SUDOERS_FILE = SUDOERS_DIR / APP_NAME
 SYSTEM_DESKTOP = SYSTEM_APPS / f"{APP_NAME}.desktop"
+UDEV_RULE = Path("/etc/udev/rules.d/99-dji4g-hub.rules")
 
 DEFAULT_APN = "diginet"
 DJI4G_INSTALL_URL = "https://dji-4g-modem.sao.sh/install.sh"
@@ -311,7 +312,10 @@ def find_at_port(force: bool = False) -> str | None:
     global _AT_PORT
     if _AT_PORT and not force:
         return _AT_PORT
-    for candidate in sorted(Path("/dev").glob("ttyUSB*")):
+    # Highest-numbered first: on Quectel-type modules the AT ports are the
+    # higher interfaces, and opening the diagnostic interfaces can block for
+    # several seconds before timing out.
+    for candidate in sorted(Path("/dev").glob("ttyUSB*"), reverse=True):
         if probe_at(str(candidate)):
             _AT_PORT = str(candidate)
             return _AT_PORT
@@ -487,6 +491,21 @@ def render_menu_wrapper() -> str:
     )
 
 
+def render_udev_rule() -> str:
+    """Expose the module's AT ports at plug/boot, without `dji4g connect`.
+
+    dji4g only registers 2ca3:4006 with the option driver during connect, so
+    on a fresh boot there are no ttyUSB nodes and AT-dependent features (APN
+    detection, status, ECM setup) have nothing to talk to.
+    """
+    return (
+        "# dj4ghub: expose the DJI 4G module's AT ports without running dji4g connect\n"
+        'ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="2ca3", ATTR{idProduct}=="4006", '
+        "RUN+=\"/bin/sh -c 'modprobe option; echo 2ca3 4006 ff > "
+        "/sys/bus/usb-serial/drivers/option1/new_id'\"\n"
+    )
+
+
 def render_cli_wrapper() -> str:
     """`dji4ghub <subcommand>` for the deployed copy."""
     return (
@@ -508,13 +527,15 @@ APT_PACKAGES_MENU = ("curl", "socat", "network-manager", "usbutils")
 
 
 class Installer:
-    def __init__(self, apn: str, with_gui: bool, target: str, dry_run: bool = False,
-                 apply_apn_now: bool = False) -> None:
+    def __init__(self, apn: str | None, with_gui: bool, target: str,
+                 dry_run: bool = False, apply_apn_now: bool = False,
+                 ask: bool = True) -> None:
         self.apn = apn
         self.with_gui = with_gui
         self.target = target
         self.dry_run = dry_run
         self.apply_apn_now = apply_apn_now
+        self.ask = ask
         self.steps: list[tuple[str, object]] = []
 
     # -- helpers ---------------------------------------------------------- #
@@ -561,7 +582,8 @@ class Installer:
     def step_signature(self) -> None:
         info(f"dj4ghub {__version__} - target: {self.target}")
         info(f"Front-end: {'Tkinter GUI + CLI' if self.with_gui else 'CLI menu'}")
-        info(f"APN: {self.apn}")
+        if self.apn:
+            info(f"APN: {self.apn}")
         info(f"Invoking user: {real_user()} ({real_home()})")
 
     def step_dependencies(self) -> None:
@@ -588,25 +610,45 @@ class Installer:
     def step_dji4g(self) -> None:
         if dji4g_installed():
             info("dji4g already installed, skipping.")
-            return
-        if self.dry_run:
+        elif self.dry_run:
             info(f"[dry-run] would install dji4g from {DJI4G_INSTALL_URL}")
+        else:
+            info("Installing the dji4g backend ...")
+            script = run(["curl", "-fsSL", DJI4G_INSTALL_URL], timeout=120)
+            if not script.ok or not script.out.strip():
+                raise InstallError(
+                    "Could not download the dji4g installer. "
+                    f"Install it manually:\n  curl -fsSL {DJI4G_INSTALL_URL} | sh"
+                )
+            result = run(["sh"], timeout=600, input_text=script.out)
+            if not result.ok or not dji4g_installed():
+                raise InstallError(
+                    "dji4g installation failed. Check the network and install it manually:\n"
+                    f"  curl -fsSL {DJI4G_INSTALL_URL} | sh"
+                )
+        self._install_at_port_support()
+
+    def _install_at_port_support(self) -> None:
+        """Make the AT ports appear on this boot and every boot after."""
+        if self.dry_run:
+            info(f"[dry-run] would write {UDEV_RULE} and load the option driver")
             return
-        info("Installing the dji4g backend ...")
-        script = run(["curl", "-fsSL", DJI4G_INSTALL_URL], timeout=120)
-        if not script.ok or not script.out.strip():
-            raise InstallError(
-                "Could not download the dji4g installer. "
-                f"Install it manually:\n  curl -fsSL {DJI4G_INSTALL_URL} | sh"
-            )
-        result = run(["sh"], timeout=600, input_text=script.out)
-        if not result.ok or not dji4g_installed():
-            raise InstallError(
-                "dji4g installation failed. Check the network and install it manually:\n"
-                f"  curl -fsSL {DJI4G_INSTALL_URL} | sh"
-            )
+        UDEV_RULE.parent.mkdir(parents=True, exist_ok=True)
+        UDEV_RULE.write_text(render_udev_rule(), encoding="utf-8")
+        os.chmod(UDEV_RULE, 0o644)
+        run(["udevadm", "control", "--reload-rules"], timeout=30)
+        run(["modprobe", "option"], timeout=30)
+        try:
+            Path("/sys/bus/usb-serial/drivers/option1/new_id").write_text(
+                "2ca3 4006 ff\n", encoding="utf-8")
+        except OSError:
+            warn("Could not register 2ca3:4006 with the option driver; "
+                 "run `dji4g connect` once to load the AT ports.")
 
     def step_apn(self) -> None:
+        if self.apn is None:
+            self.apn = resolve_apn(None, ask=self.ask)
+        info(f"APN: {self.apn}")
         if self.dry_run:
             info(f"[dry-run] would save APN '{self.apn}' to {apn_config_path()}")
         elif save_apn(self.apn):
@@ -1214,9 +1256,12 @@ def cmd_install(args) -> int:
         with_gui = args.target != "cardputer-zero"
 
     try:
-        apn = resolve_apn(args.apn, ask=not args.yes)
+        # --apn wins; otherwise reuse the saved APN, and if there is none let
+        # step_apn detect the SIM once dji4g and the AT ports are in place.
+        apn = resolve_apn(args.apn, ask=False) if args.apn else load_saved_apn()
         installer = Installer(apn=apn, with_gui=with_gui, target=args.target,
-                              dry_run=args.dry_run, apply_apn_now=args.apply_apn)
+                              dry_run=args.dry_run, apply_apn_now=args.apply_apn,
+                              ask=not args.yes)
         installer.run_all()
     except InstallError as exc:
         error(str(exc))

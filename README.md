@@ -31,6 +31,7 @@ dji4ghub.py
 - 📡 **SIM auto-detect** — reads the SIM's IMSI and pre-selects the matching APN for major Malaysian carriers, still overridable *(CLI & GUI)*
 - 🔧 **Editable APN** — the GUI has an APN box; the CLI menu asks on first run. Both read and write the same saved value
 - 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet *(CLI only)*
+- 🟢 **Connection indicator** — the GUI and menu show whether the dongle is detected and whether its `usb0` interface has an IP; the GUI logs state changes
 
 ---
 
@@ -197,6 +198,7 @@ The Quectel EG25-G supports all bands used by CelcomDigi, Maxis, and U Mobile in
 | Connects but no internet | Wrong APN | `dji4ghub apn --set <apn> --apply` (also try `dji4ghub apn --detect`) |
 | Menu "Connect" hangs or times out | `dji4g connect` runs a foreground reconnect watchdog | The UI uses `--no-reconnect`; for a persistent watchdog run `sudo dji4g connect --route` in its own terminal |
 | `dji4g at`/`status` hangs intermittently | dji4g v2 auto AT-port discovery bug with several ttyUSB nodes | `dji4ghub` passes `--port` explicitly; for manual use: `sudo dji4g at --port /dev/ttyUSB2 'ATI'` |
+| Status/Info/Signal slow or inconsistent in the GUI | dji4g's AT helper loses responses / scans slow ports first | Re-run the installer; it patches dji4g (`find_at_port` order + single-fd helper). Check with `grep DJI4GHUB_AT /usr/local/bin/dji4g` |
 | No `/dev/ttyUSB*` after boot, so APN detection/ECM fail | dji4g only registers `2ca3:4006` with the option driver during `connect` | Re-run the installer (it installs the udev rule) or `sudo dji4g connect` once; the rule is `/etc/udev/rules.d/99-dji4g-hub.rules` |
 | GUI: "Cannot open a display" | No graphical session | Use the text menu: `dji4ghub menu` |
 | GUI buttons do nothing | No NOPASSWD rule, so `sudo -n` fails | Re-run `sudo dji4ghub install` (it installs the rule), or run the menu, which prompts for a password |
@@ -217,7 +219,7 @@ python3 -m pytest tests/ -q
 
 `pytest` is a development-only dependency; the shipped script imports nothing outside the standard library.
 
-> **Known dji4g v2 quirks** the wrapper works around: `dji4g at` without `--port` can hang on multi-ttyUSB systems (we discover the AT port from the highest-numbered node down and pass `--port`); opening some non-AT ttyUSB nodes blocks for seconds; the AT ports are absent at boot until the option driver registers `2ca3:4006` (we ship a udev rule and load it in the installer); `dji4g connect` blocks on a reconnect watchdog unless `--no-reconnect` is passed; `dji4g connect --apn` is ignored (APN is set with `AT+QICSGP`); and ModemManager must not hold the AT ports (the installer disables it).
+> **Known dji4g v2 quirks** the wrapper works around: `dji4g at` without `--port` can hang on multi-ttyUSB systems (we discover the AT port from the highest-numbered node down and pass `--port`); opening some non-AT ttyUSB nodes blocks for seconds; the AT ports are absent at boot until the option driver registers `2ca3:4006` (we ship a udev rule and load it in the installer); dji4g's internal AT helper opens/writes/closes/reopens the port, which loses the response on fast modems and can leak readers — we patch it to a single-fd helper that returns as soon as OK/ERROR arrives; `dji4g connect` blocks on a reconnect watchdog unless `--no-reconnect` is passed; `dji4g connect --apn` is ignored (APN is set with `AT+QICSGP`); and ModemManager must not hold the AT ports (the installer disables it).
 
 To rehearse a deployment without touching the system:
 

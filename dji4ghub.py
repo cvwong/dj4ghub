@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.2.0"
+__version__ = "2.4.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -62,6 +62,10 @@ UDEV_RULE = Path("/etc/udev/rules.d/99-dji4g-hub.rules")
 DEFAULT_APN = "diginet"
 DJI4G_INSTALL_URL = "https://dji-4g-modem.sao.sh/install.sh"
 QTEL_USBID = "11388,293"  # 0x2C7C:0x0125 - Quectel EC25, so cdc_ether binds
+DJI_USB_VID = "2ca3"
+DJI_USB_PID = "4006"
+DJI4G_PATCH_MARKER = "DJI4GHUB_AT_PORT_ORDER"
+DJI4G_HELPER_MARKER = "DJI4GHUB_AT_HELPER"
 
 # APN syntax used by the modem's PDP context command.
 APN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}")
@@ -253,54 +257,65 @@ def run_dji4g_checked(args: list[str], timeout: float = 60) -> Result:
 _AT_PORT: str | None = None
 
 
-def probe_at(port: str, timeout: float = 0.8) -> bool:
-    """True if *port* answers a bare AT command with OK.  Never raises."""
+def at_exchange(port: str, command: str, timeout: float = 3.0) -> str:
+    """Send one AT command on *port* and return the response text.
+
+    The port is held open across the write and read: dji4g's own helper opens,
+    writes, closes and reopens, which loses the response on fast modems (and
+    its timed background reader can keep the port busy).  Returns as soon as
+    OK or ERROR appears instead of waiting out the whole timeout.
+    """
     try:
         fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     except OSError:
-        return False
+        return ""
     try:
-        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(fd)
-        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
-                   | termios.ISTRIP | termios.INLCR | termios.IGNCR
-                   | termios.ICRNL | termios.IXON)
-        oflag &= ~termios.OPOST
-        lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON
-                   | termios.ISIG | termios.IEXTEN)
-        cflag &= ~(termios.CSIZE | termios.PARENB)
-        cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
-        cc[termios.VMIN] = 0
-        cc[termios.VTIME] = 0
-        termios.tcsetattr(
-            fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc]
-        )
-        termios.tcflush(fd, termios.TCIOFLUSH)
-        os.write(fd, b"AT\r")
+        try:
+            iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(fd)
+            iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
+                       | termios.ISTRIP | termios.INLCR | termios.IGNCR
+                       | termios.ICRNL | termios.IXON)
+            oflag &= ~termios.OPOST
+            lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON
+                       | termios.ISIG | termios.IEXTEN)
+            cflag &= ~(termios.CSIZE | termios.PARENB)
+            cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
+            cc[termios.VMIN] = 0
+            cc[termios.VTIME] = 0
+            termios.tcsetattr(
+                fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc]
+            )
+            termios.tcflush(fd, termios.TCIOFLUSH)
+        except termios.error:
+            pass
+        os.write(fd, (command + "\r").encode("utf-8", "replace"))
         deadline = time.monotonic() + timeout
-        buf = b""
+        chunks: list[bytes] = []
         while time.monotonic() < deadline:
             ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
             if not ready:
                 continue
             try:
-                chunk = os.read(fd, 256)
+                data = os.read(fd, 512)
             except OSError:
                 break
-            if not chunk:
+            if not data:
                 break
-            buf += chunk
-            if b"OK" in buf:
-                return True
-            if b"ERROR" in buf:
-                return False
-        return b"OK" in buf
-    except (OSError, termios.error):
-        return False
+            chunks.append(data)
+            joined = b"".join(chunks)
+            if b"OK" in joined or b"ERROR" in joined:
+                break
+        return b"".join(chunks).decode("utf-8", "replace")
     finally:
         try:
             os.close(fd)
         except OSError:
             pass
+
+
+def probe_at(port: str, timeout: float = 0.8) -> bool:
+    """True if *port* answers a bare AT command with OK.  Never raises."""
+    return "OK" in at_exchange(port, "AT", timeout)
 
 
 def find_at_port(force: bool = False) -> str | None:
@@ -340,6 +355,116 @@ def run_dji4g_at(
 
 def dji4g_installed() -> bool:
     return shutil.which("dji4g") is not None
+
+
+def dongle_usb_path() -> str | None:
+    """sysfs device name (e.g. '4-1') of the DJI dongle, or None if unplugged."""
+    for vendor_file in Path("/sys/bus/usb/devices").glob("*/idVendor"):
+        try:
+            if vendor_file.read_text(encoding="utf-8").strip() != DJI_USB_VID:
+                continue
+            product = vendor_file.with_name("idProduct").read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if product == DJI_USB_PID:
+            return vendor_file.parent.name
+    return None
+
+
+def dongle_net_state() -> tuple[str, str] | None:
+    """`(iface, ipv4)` for the dongle's network interface, or None.
+
+    The IPv4 string is "" when the interface exists but has no address yet.
+    """
+    usb_path = dongle_usb_path()
+    if not usb_path:
+        return None
+    marker = f"/{usb_path}/"
+    for net in Path("/sys/class/net").glob("*"):
+        try:
+            device = (net / "device").resolve()
+        except OSError:
+            continue
+        if marker not in str(device):
+            continue
+        result = run(["ip", "-4", "-o", "addr", "show", "dev", net.name], timeout=3)
+        match = re.search(r"inet (\d+(?:\.\d+){3})", result.out)
+        return net.name, match.group(1) if match else ""
+    return None
+
+
+def dongle_summary() -> str:
+    """One-line dongle/connection state for the GUI and menu (no AT access)."""
+    if not dongle_usb_path():
+        return "Dongle: NOT DETECTED"
+    state = dongle_net_state()
+    if state is None:
+        return "Dongle: detected (no network interface yet)"
+    iface, address = state
+    if address:
+        return f"Dongle: connected - {iface} {address}"
+    return f"Dongle: detected - {iface} has no IP yet"
+
+
+_AT_HELPER_TEMPLATE = """_at_send_raw() {
+    local port="$1" cmd="$2" t="${3:-3}"  # __MARKER__
+    if command -v python3 >/dev/null 2>&1 && [ -f /opt/dji4g-hub/dji4ghub.py ]; then
+        python3 /opt/dji4g-hub/dji4ghub.py _at-send "$port" "$cmd" "$t" 2>/dev/null
+        return $?
+    fi
+    stty -F "$port" 115200 raw -echo -echoe -echok -echoctl 2>/dev/null || true
+    exec 3<>"$port" 2>/dev/null || return 1
+    printf '%s\\r' "$cmd" >&3
+    local end=$((SECONDS + t)) line
+    while [ "$SECONDS" -lt "$end" ]; do
+        if IFS= read -r -t 1 line <&3; then
+            printf '%s\\n' "$line"
+            case "$line" in *OK*|*ERROR*) break ;; esac
+        fi
+    done
+    exec 3>&- 3<&-
+}
+"""
+
+
+def _patch_scan_order(text: str) -> str:
+    match = re.search(r"find_at_port\(\) \{.*?\n\}", text, re.S)
+    if not match:
+        return text
+    body = match.group(0)
+    needle = "for port in /dev/ttyUSB*; do"
+    if needle not in body:
+        return text
+    replacement = (
+        "for port in $(printf '%s\\n' /dev/ttyUSB* | sort -Vr); do "
+        "# " + DJI4G_PATCH_MARKER
+    )
+    return text.replace(body, body.replace(needle, replacement, 1), 1)
+
+
+def _patch_at_helper(text: str) -> str:
+    match = re.search(r"_at_send_raw\(\) \{.*?\n\}", text, re.S)
+    if not match:
+        return text
+    replacement = _AT_HELPER_TEMPLATE.replace("__MARKER__", DJI4G_HELPER_MARKER)
+    return text.replace(match.group(0), replacement, 1)
+
+
+def patch_dji4g_source(text: str) -> str:
+    """Patch dji4g's AT handling for reliability (idempotent).
+
+    Two changes:
+    * find_at_port scans higher ttyUSB numbers first (lower diagnostic ports
+      can block for seconds in the kernel on some boards).
+    * _at_send_raw uses a single held-open fd (delegating to this script's
+      _at-send helper when available) and returns as soon as OK/ERROR arrives,
+      instead of open/write/close/reopen plus a full-timeout sleep.
+    """
+    if DJI4G_PATCH_MARKER not in text:
+        text = _patch_scan_order(text)
+    if DJI4G_HELPER_MARKER not in text:
+        text = _patch_at_helper(text)
+    return text
 
 
 # --------------------------------------------------------------------------- #
@@ -627,6 +752,39 @@ class Installer:
                     f"  curl -fsSL {DJI4G_INSTALL_URL} | sh"
                 )
         self._install_at_port_support()
+        self._patch_dji4g_at_port_order()
+
+    def _patch_dji4g_at_port_order(self) -> None:
+        """Make dji4g itself prefer the higher ttyUSB ports for AT."""
+        if self.dry_run:
+            info("[dry-run] would patch dji4g's AT-port scan order")
+            return
+        location = shutil.which("dji4g")
+        if not location:
+            warn("dji4g not found; skipping the AT-port scan patch.")
+            return
+        path = Path(location).resolve()
+        try:
+            original = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            warn(f"Could not read {path}: {exc}")
+            return
+        if DJI4G_PATCH_MARKER in original and DJI4G_HELPER_MARKER in original:
+            info("dji4g AT handling already patched.")
+            return
+        patched = patch_dji4g_source(original)
+        if patched == original:
+            warn("Could not patch dji4g's AT handling (unrecognised version); "
+                 "status/info/signal may be slow or inconsistent.")
+            return
+        try:
+            mode = path.stat().st_mode
+            path.write_text(patched, encoding="utf-8")
+            os.chmod(path, mode)
+        except OSError as exc:
+            warn(f"Could not patch dji4g: {exc}")
+            return
+        info("Patched dji4g AT handling (port scan order + single-fd AT helper).")
 
     def _install_at_port_support(self) -> None:
         """Make the AT ports appear on this boot and every boot after."""
@@ -897,6 +1055,7 @@ def menu_loop(apn: str | None = None) -> int:
         print("=========================================")
         print("      DJI 4G DONGLE CONTROL PANEL        ")
         print("=========================================")
+        print(f" {dongle_summary()}")
         print(" 0) First-Time Setup (Switch to ECM Mode)")
         print(" 1) Connect (Set as Default Route)")
         print(" 2) Disconnect")
@@ -1024,6 +1183,11 @@ def run_gui(apn: str | None = None) -> int:
             ttk.Label(root, text="DJI 4G Dongle Control Panel",
                       font=("Arial", 15, "bold")).pack(pady=(12, 6))
 
+            self.state_var = tk.StringVar(value=dongle_summary())
+            self.state_label = tk.Label(root, textvariable=self.state_var,
+                                        font=("Arial", 10, "bold"))
+            self.state_label.pack(pady=(0, 4))
+
             btn_frame = ttk.Frame(root)
             btn_frame.pack(pady=6)
             buttons = [
@@ -1063,6 +1227,8 @@ def run_gui(apn: str | None = None) -> int:
                 font=("Courier", 9), state="normal")
             self.log_area.pack(pady=(8, 10), padx=12, fill=tk.BOTH, expand=True)
             self._append_log("DJI 4G Hub ready. Click a button above to begin.")
+            self._last_state: str | None = None
+            self._refresh_state()
 
         # -- output ---------------------------------------------------- #
 
@@ -1072,6 +1238,21 @@ def run_gui(apn: str | None = None) -> int:
 
         def _log_main(self, text: str) -> None:
             self.root.after(0, self._append_log, text)
+
+        def _refresh_state(self) -> None:
+            summary = dongle_summary()
+            if summary != self._last_state:
+                self._last_state = summary
+                self._append_log(summary)
+            self.state_var.set(summary)
+            if "NOT DETECTED" in summary:
+                colour = "#b00000"
+            elif "connected" in summary:
+                colour = "#0a5a0a"
+            else:
+                colour = "#b06000"
+            self.state_label.config(fg=colour)
+            self.root.after(3000, self._refresh_state)
 
         # -- command execution ----------------------------------------- #
 
@@ -1307,6 +1488,17 @@ def cmd_apn(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "_at-send":
+        # Internal helper used by the patched dji4g script.
+        if len(argv) < 3:
+            error("usage: dji4ghub.py _at-send PORT COMMAND [TIMEOUT]")
+            return 2
+        timeout = float(argv[3]) if len(argv) > 3 else 3.0
+        sys.stdout.write(at_exchange(argv[1], argv[2], timeout))
+        sys.stdout.flush()
+        return 0
+
     parser = build_parser()
     args = parser.parse_args(argv)
     command = args.command or "menu"

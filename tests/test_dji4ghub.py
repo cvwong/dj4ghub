@@ -457,3 +457,130 @@ def test_step_apn_keeps_explicit_value(monkeypatch, tmp_path):
     inst = mod.Installer(apn="celcom3g", with_gui=False, target="cardputer-zero")
     inst.step_apn()
     assert (tmp_path / "apn").read_text().strip() == "celcom3g"
+
+
+# --------------------------------------------------------------------------- #
+# dji4g AT-port scan patch (status/info/signal consistency)
+# --------------------------------------------------------------------------- #
+
+DJI4G_SAMPLE = '''find_at_port() {
+    for port in /dev/ttyUSB*; do
+        [ -e "$port" ] || continue
+        resp=$(_at_send_raw "$port" "AT" 1 2>/dev/null)
+        if echo "$resp" | grep -q "OK"; then
+            echo "$port"; return 0
+        fi
+    done
+    return 1
+}
+
+other_function() {
+    for port in /dev/ttyUSB*; do echo "$port"; done
+}
+'''
+
+
+def test_patch_dji4g_reverses_only_the_find_at_port_loop():
+    patched = mod.patch_dji4g_source(DJI4G_SAMPLE)
+    assert "sort -Vr" in patched
+    assert mod.DJI4G_PATCH_MARKER in patched
+    # the unrelated function must not be touched
+    assert patched.count("sort -Vr") == 1
+    assert 'other_function() {\n    for port in /dev/ttyUSB*; do echo' in patched
+
+
+def test_patch_dji4g_is_idempotent():
+    once = mod.patch_dji4g_source(DJI4G_SAMPLE)
+    assert mod.patch_dji4g_source(once) == once
+
+
+def test_patch_dji4g_ignores_unknown_source():
+    source = "#!/bin/sh\necho hello\n"
+    assert mod.patch_dji4g_source(source) == source
+
+
+def test_patch_dji4g_shell_syntax_is_valid():
+    import subprocess
+    patched = mod.patch_dji4g_source(DJI4G_SAMPLE)
+    proc = subprocess.run(["bash", "-n"], input=patched, text=True,
+                          capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+# --------------------------------------------------------------------------- #
+# Dongle state indicator (no AT access)
+# --------------------------------------------------------------------------- #
+
+
+def test_dongle_summary_not_detected(monkeypatch):
+    monkeypatch.setattr(mod, "dongle_usb_path", lambda: None)
+    assert "NOT DETECTED" in mod.dongle_summary()
+
+
+def test_dongle_summary_detected_without_interface(monkeypatch):
+    monkeypatch.setattr(mod, "dongle_usb_path", lambda: "4-1")
+    monkeypatch.setattr(mod, "dongle_net_state", lambda: None)
+    summary = mod.dongle_summary()
+    assert "detected" in summary and "NOT DETECTED" not in summary
+
+
+def test_dongle_summary_detected_without_ip(monkeypatch):
+    monkeypatch.setattr(mod, "dongle_usb_path", lambda: "4-1")
+    monkeypatch.setattr(mod, "dongle_net_state", lambda: ("usb0", ""))
+    assert "no IP" in mod.dongle_summary()
+
+
+def test_dongle_summary_connected(monkeypatch):
+    monkeypatch.setattr(mod, "dongle_usb_path", lambda: "4-1")
+    monkeypatch.setattr(mod, "dongle_net_state",
+                        lambda: ("usb0", "192.168.225.27"))
+    summary = mod.dongle_summary()
+    assert "connected" in summary
+    assert "usb0" in summary and "192.168.225.27" in summary
+
+
+def test_installer_dry_run_patch_is_inert(monkeypatch):
+    inst = mod.Installer(apn=None, with_gui=False, target="cardputer-zero",
+                         dry_run=True)
+    inst._patch_dji4g_at_port_order()  # must not touch anything
+
+
+# --------------------------------------------------------------------------- #
+# dji4g AT helper patch
+# --------------------------------------------------------------------------- #
+
+DJI4G_HELPER_SAMPLE = '''_at_send_raw() {
+    local port="$1" cmd="$2" t="${3:-3}"
+    timeout "$t" sh -c "printf '%s\\r' '$cmd' > '$port'; cat '$port' & pid=\\$!; sleep $t; kill \\$pid 2>/dev/null" 2>/dev/null
+    printf 'fallback\\n'
+}
+'''
+
+
+def test_patch_dji4g_replaces_the_at_helper_with_single_fd_version():
+    patched = mod.patch_dji4g_source(DJI4G_HELPER_SAMPLE)
+    assert mod.DJI4G_HELPER_MARKER in patched
+    assert "_at-send" in patched
+    assert 'exec 3<>"$port"' in patched
+    assert "DJI4GHUB_AT_PORT_ORDER" not in patched  # no find_at_port in this sample
+
+
+def test_patched_helper_is_valid_bash():
+    import subprocess
+    patched = mod.patch_dji4g_source(DJI4G_HELPER_SAMPLE)
+    proc = subprocess.run(["bash", "-n"], input=patched, text=True,
+                          capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_patch_dji4g_applies_both_patches_and_is_idempotent():
+    sample = DJI4G_SAMPLE + "\n" + DJI4G_HELPER_SAMPLE
+    patched = mod.patch_dji4g_source(sample)
+    assert mod.DJI4G_PATCH_MARKER in patched
+    assert mod.DJI4G_HELPER_MARKER in patched
+    assert mod.patch_dji4g_source(patched) == patched
+
+
+def test_at_send_cli_missing_port(capsys):
+    assert mod.main(["_at-send", "/dev/this-port-does-not-exist", "AT", "0.1"]) == 0
+    assert capsys.readouterr().out == ""

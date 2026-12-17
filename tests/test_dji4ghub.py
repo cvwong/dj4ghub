@@ -584,3 +584,88 @@ def test_patch_dji4g_applies_both_patches_and_is_idempotent():
 def test_at_send_cli_missing_port(capsys):
     assert mod.main(["_at-send", "/dev/this-port-does-not-exist", "AT", "0.1"]) == 0
     assert capsys.readouterr().out == ""
+
+
+# --------------------------------------------------------------------------- #
+# Cardputer Zero launcher integration
+# --------------------------------------------------------------------------- #
+
+import re as _re
+_ANSI = _re.compile(r"\x1b\[[0-9;]*m")
+
+LAUNCHER_SAMPLE = '''main_screen() {
+    hdr "CARDPUTER ZERO" main
+    row2 1 "Camera" 5 "IR"
+    row2 9 "Files"  0 "Logout"
+    bsep
+    brow "  press a number to select" "${DIM}  press a number to select${R}"
+    bbot
+}
+
+while :; do
+    main_screen
+    case "$k" in
+      1) need camera_app && cz-camera ;;
+      9) need cz-files && cz-files ;;
+      0) do_logout ;;
+    esac
+done
+'''
+
+
+def test_compact_screen_is_53_columns_and_12_lines():
+    screen = mod.render_compact_screen("internet",
+                                       "Dongle: connected - usb0 192.168.225.24")
+    lines = screen.splitlines()
+    assert len(lines) == 12
+    for line in lines:
+        visible = _ANSI.sub("", line)
+        assert len(visible) == 53, (len(visible), repr(visible))
+    assert "DJI 4G DONGLE" in screen
+    assert "192.168.225.24" in screen
+    assert "Set APN (internet)" in screen
+
+
+def test_compact_screen_truncates_long_summary():
+    screen = mod.render_compact_screen("x" * 80, "Dongle: " + "z" * 100)
+    for line in screen.splitlines():
+        assert len(_ANSI.sub("", line)) == 53
+
+
+def test_patch_cardputer_launcher_adds_entry_and_hint():
+    patched = mod.patch_cardputer_launcher_source(LAUNCHER_SAMPLE)
+    assert mod.CARD_LAUNCHER_MARKER in patched
+    assert "d|D) need dji4ghub && dji4ghub compact" in patched
+    assert "or d for DJI 4G" in patched
+    # the launcher still has its 0 key and case block
+    assert "0) do_logout ;;" in patched
+    assert patched.count("press a number to select") == 0
+
+
+def test_patch_cardputer_launcher_is_idempotent_and_bash_valid():
+    import subprocess
+    once = mod.patch_cardputer_launcher_source(LAUNCHER_SAMPLE)
+    assert mod.patch_cardputer_launcher_source(once) == once
+    proc = subprocess.run(["bash", "-n"], input=once, text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_patch_cardputer_launcher_leaves_unknown_alone():
+    assert mod.patch_cardputer_launcher_source("#!/bin/sh\n") == "#!/bin/sh\n"
+
+
+def test_read_key_reads_first_char_from_pipe(monkeypatch):
+    import io
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("3\nrest\n"))
+    assert mod.read_key() == "3"
+
+
+def test_compact_menu_back_key(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "dongle_summary",
+                        lambda: "Dongle: connected - usb0 10.0.0.1")
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("9\n"))
+    assert mod.compact_menu("internet") == 0
+    out = capsys.readouterr().out
+    assert "DJI 4G DONGLE" in out

@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.4.0"
+__version__ = "2.5.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -66,6 +66,8 @@ DJI_USB_VID = "2ca3"
 DJI_USB_PID = "4006"
 DJI4G_PATCH_MARKER = "DJI4GHUB_AT_PORT_ORDER"
 DJI4G_HELPER_MARKER = "DJI4GHUB_AT_HELPER"
+CARD_LAUNCHER = Path("/usr/local/bin/cz-menu-theme")
+CARD_LAUNCHER_MARKER = "DJI4GHUB_LAUNCHER"
 
 # APN syntax used by the modem's PDP context command.
 APN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}")
@@ -851,6 +853,8 @@ class Installer:
         for path, content in wrappers:
             path.write_text(content, encoding="utf-8")
             os.chmod(path, 0o755)
+        if self.target == "cardputer-zero":
+            self._patch_cardputer_launcher()
         info(f"Installed application to {APP_DIR}")
 
     def step_sudoers(self, user: str) -> None:
@@ -877,6 +881,33 @@ class Installer:
         finally:
             temp.unlink(missing_ok=True)
         info(f"Installed scoped sudo rule for '{user}' ({SUDOERS_FILE}).")
+
+    def _patch_cardputer_launcher(self) -> None:
+        if self.dry_run:
+            info("[dry-run] would add a DJI 4G entry to the Cardputer launcher")
+            return
+        if not CARD_LAUNCHER.exists():
+            return
+        try:
+            original = CARD_LAUNCHER.read_text(encoding="utf-8")
+        except OSError as exc:
+            warn(f"Could not read {CARD_LAUNCHER}: {exc}")
+            return
+        if CARD_LAUNCHER_MARKER in original:
+            info("Cardputer launcher already has the DJI 4G entry.")
+            return
+        patched = patch_cardputer_launcher_source(original)
+        if patched == original:
+            warn("Cardputer launcher not recognised; not adding a DJI 4G entry.")
+            return
+        try:
+            mode = CARD_LAUNCHER.stat().st_mode
+            CARD_LAUNCHER.write_text(patched, encoding="utf-8")
+            os.chmod(CARD_LAUNCHER, mode)
+        except OSError as exc:
+            warn(f"Could not update {CARD_LAUNCHER}: {exc}")
+            return
+        info("Added DJI 4G (key d) to the Cardputer launcher.")
 
     def step_icons(self, user: str) -> None:
         if not self.with_gui:
@@ -1003,6 +1034,174 @@ def apply_apn(apn: str, emit=None) -> bool:
     emit(result.out.strip() or "(no output)")
     emit("APN set. The module is rebooting - wait about 10 seconds, then connect.")
     return True
+
+
+# --------------------------------------------------------------------------- #
+# Compact single-key menu for the Cardputer Zero 53x14 console
+# --------------------------------------------------------------------------- #
+
+CARD_INNER = 51  # inner width; the Cardputer console is 53 columns including borders
+_C_BLUE = "\033[34m"
+_C_CYAN = "\033[1;36m"
+_C_YELLOW = "\033[1;33m"
+_C_WHITE = "\033[1;37m"
+_C_DIM = "\033[90m"
+_C_RESET = "\033[0m"
+
+
+def _card_row(plain: str, coloured: str | None = None) -> str:
+    if len(plain) > CARD_INNER:
+        plain = plain[:CARD_INNER]
+        coloured = None
+    pad = " " * (CARD_INNER - len(plain))
+    content = coloured if coloured is not None else plain
+    return f"{_C_BLUE}\u2551{_C_RESET}{content}{pad}{_C_BLUE}\u2551{_C_RESET}"
+
+
+def render_compact_screen(apn: str, summary: str) -> str:
+    """Return the 53-column, 12-line Cardputer menu (no trailing newline)."""
+    inner = CARD_INNER
+    hline = "\u2550" * inner
+    title = "DJI 4G DONGLE"
+    left_pad = (inner - len(title)) // 2
+    title_plain = " " * left_pad + title + " " * (inner - left_pad - len(title))
+    title_col = (" " * left_pad + f"{_C_CYAN}{title}{_C_RESET}"
+                 + " " * (inner - left_pad - len(title)))
+    lines = [
+        f"{_C_BLUE}\u2554{hline}\u2557{_C_RESET}",
+        _card_row(title_plain, title_col),
+        _card_row(f" {summary}"),
+        f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}",
+    ]
+    left = [
+        ("0", "ECM setup"), ("1", "Connect"), ("2", "Disconnect"),
+        ("3", "Status"), ("4", "Device Info"),
+    ]
+    right = [
+        ("5", "Signal"), ("6", "Send SMS"), ("7", "Diagnostic"),
+        ("8", f"Set APN ({apn})"), ("9", "Back"),
+    ]
+    colw = 26
+    for (ln, ll), (rn, rl) in zip(left, right):
+        ll = ll[:colw - 3]
+        rl = rl[:max(3, inner - colw - 3)]
+        left_plain = f" {ln} {ll}"
+        right_plain = f" {rn} {rl}"
+        lpad = " " * (colw - len(left_plain))
+        rpad = " " * (inner - colw - len(right_plain))
+        plain = left_plain + lpad + right_plain + rpad
+        coloured = (f" {_C_YELLOW}{ln}{_C_RESET} {_C_WHITE}{ll}{_C_RESET}" + lpad
+                    + f" {_C_YELLOW}{rn}{_C_RESET} {_C_WHITE}{rl}{_C_RESET}" + rpad)
+        lines.append(_card_row(plain, coloured))
+    hint = "  press a key to select"
+    lines += [
+        f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}",
+        _card_row(hint, f"{_C_DIM}{hint}{_C_RESET}"),
+        f"{_C_BLUE}\u255a{hline}\u255d{_C_RESET}",
+    ]
+    return "\n".join(lines)
+
+
+def read_key() -> str:
+    """Read one keypress without waiting for Enter (line fallback on a pipe)."""
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline()
+        return line[:1] if line else ""
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        return os.read(fd, 1).decode("utf-8", "replace")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def wait_key(message: str = "press any key") -> None:
+    sys.stdout.write(f"\n{message} ... ")
+    sys.stdout.flush()
+    read_key()
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
+def patch_cardputer_launcher_source(text: str) -> str:
+    """Add a 'd' DJI 4G entry to the Cardputer Zero launcher (idempotent)."""
+    if CARD_LAUNCHER_MARKER in text:
+        return text
+    anchor_line = "      0) do_logout ;;\n"
+    if anchor_line not in text:
+        return text
+    entry = ("      d|D) need dji4ghub && dji4ghub compact ;;  # "
+             + CARD_LAUNCHER_MARKER + "\n")
+    text = text.replace(anchor_line, entry + anchor_line, 1)
+    text = text.replace("  press a number to select",
+                        "  press a number, or d for DJI 4G")
+    return text
+
+
+def compact_menu(apn: str | None = None) -> int:
+    """Single-key menu for the Cardputer Zero launcher."""
+    if not dji4g_installed():
+        error("dji4g is not installed.")
+        return 1
+    current = apn or load_saved_apn() or DEFAULT_APN
+    out = sys.stdout
+    while True:
+        out.write("\033[2J\033[H" + render_compact_screen(current, dongle_summary()) + "\n")
+        out.flush()
+        key = read_key()
+        if key in ("9", "q", "Q", "\x03", ""):
+            out.write("\n")
+            out.flush()
+            return 0
+        if key == "0":
+            out.write("\033[2J\033[H")
+            ecm_setup(reader=lambda line: (out.write(line + "\n"), out.flush()))
+            wait_key()
+        elif key in {"1", "2", "3", "4", "5", "7"}:
+            args = {
+                "1": CONNECT_ARGS,
+                "2": ["disconnect"],
+                "3": ["status"],
+                "4": ["info"],
+                "5": ["signal"],
+                "7": ["debug", "connectivity"],
+            }[key]
+            out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
+            out.flush()
+            result = run_dji4g(args)
+            out.write((result.out.strip() or "(no output)") + "\n")
+            out.flush()
+            wait_key()
+        elif key == "6":
+            out.write("\033[2J\033[H")
+            out.flush()
+            try:
+                number = input("Enter recipient phone number (e.g., +60123456789): ").strip()
+                message = input("Enter message text: ")
+            except (EOFError, KeyboardInterrupt):
+                continue
+            result = run_dji4g(["sms", "send", number, message])
+            out.write((result.out.strip() or "(no output)") + "\n")
+            out.flush()
+            wait_key()
+        elif key == "8":
+            out.write("\033[2J\033[H")
+            out.write(f"Current APN: {current}\n\n")
+            out.flush()
+            suggestion = current
+            detected = detect_sim_apn(interactive=True)
+            if detected:
+                telco, detected_apn = detected
+                suggestion = detected_apn
+                out.write(f"Detected {telco} SIM - suggesting APN: {detected_apn}\n")
+                out.flush()
+            current = ask_apn(suggestion)
+            if not save_apn(current):
+                out.write("  (Could not save the APN; it applies for this session only.)\n")
+            apply_apn(current, emit=lambda line: (out.write(line + "\n"), out.flush()))
+            wait_key()
 
 
 # --------------------------------------------------------------------------- #
@@ -1406,6 +1605,10 @@ def build_parser() -> argparse.ArgumentParser:
     menu = sub.add_parser("menu", help="run the text menu")
     menu.add_argument("--apn", help="skip the APN prompt")
 
+    compact = sub.add_parser("compact",
+                             help="single-key menu for the Cardputer Zero launcher")
+    compact.add_argument("--apn", help="initial APN shown in the menu")
+
     apn_cmd = sub.add_parser("apn", help="show or set the APN")
     group = apn_cmd.add_mutually_exclusive_group()
     group.add_argument("--set", metavar="APN", help="set and save a new APN")
@@ -1511,6 +1714,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_gui(apn)
     if command == "menu":
         return menu_loop(apn)
+    if command == "compact":
+        return compact_menu(apn)
     if command == "apn":
         return cmd_apn(args)
     if command == "ecm":

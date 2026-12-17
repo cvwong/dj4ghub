@@ -12,6 +12,7 @@ dji4ghub.py
 ├── install   deploy the hub (/opt/dji4g-hub): dependencies, dji4g, icon, desktop entry, sudo rule
 ├── gui       run the graphical hub
 ├── menu      run the text menu
+├── compact   single-key menu for the Cardputer Zero launcher (53x14 console)
 ├── apn       show / set / detect the APN
 └── ecm       switch the dongle into ECM mode (first-time setup)
 ```
@@ -102,6 +103,8 @@ sudo python3 install.py install --target cardputer-zero
 
 Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
 
+**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
+
 Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
 
 ```
@@ -184,6 +187,7 @@ The Quectel EG25-G supports all bands used by CelcomDigi, Maxis, and U Mobile in
 - If your dongle is USB-C, use a **USB-C → USB-A adapter**.
 - Ensure your Cardputer Zero is running a Raspberry Pi OS image that supports USB host mode for the dongle's USB ID.
 - Install with `--target cardputer-zero` (or `--no-gui`) — the GUI needs a desktop session the Cardputer doesn't have.
+- The Cardputer boots into its own console launcher. After installing, press **`d`** on the main screen to open the DJI 4G menu directly; `9` returns to the launcher.
 
 ---
 

@@ -28,15 +28,17 @@ import argparse
 import os
 import re
 import pwd
+import select
 import shutil
 import subprocess
 import sys
+import termios
 import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -81,6 +83,11 @@ APN_EXAMPLES = (
     "CelcomDigi=diginet  Celcom=celcom3g  Maxis=internet\n"
     "            U Mobile=my3g  Yes=yesnet  Unifi=Unifi  Tune Talk=tunetalk"
 )
+
+# dji4g v2 runs a foreground reconnect watchdog unless --no-reconnect is
+# given, which would block the menu until its command timeout.  Connect
+# one-shot from the UI; the watchdog can be started from a shell when wanted.
+CONNECT_ARGS = ["connect", "--route", "--no-reconnect"]
 
 ICON_SVG = """\
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
@@ -159,7 +166,7 @@ def imsi_to_apn(imsi: str) -> tuple[str, str] | None:
 
 def detect_sim_apn(interactive: bool = False) -> tuple[str, str] | None:
     """Best-effort: ask the dongle for its IMSI and suggest a carrier APN."""
-    result = run_dji4g(["at", "AT+CIMI"], timeout=20, noninteractive=not interactive)
+    result = run_dji4g_at("AT+CIMI", timeout=20, noninteractive=not interactive)
     if result.rc != 0 or not result.out.strip():
         return None
     imsi = parse_imsi(result.out)
@@ -235,6 +242,96 @@ def run_dji4g_checked(args: list[str], timeout: float = 60) -> Result:
     if not result.ok:
         raise InstallError(result.out.strip() or f"dji4g {' '.join(args)} failed")
     return result
+
+
+# dji4g's own AT-port discovery hangs on devices with several ttyUSB nodes:
+# its timed reader can outlive the timeout and keep the command-substitution
+# pipe open (observed on the Cardputer Zero / QDC507).  We find the port
+# ourselves and pass --port, which skips that code path entirely.
+
+_AT_PORT: str | None = None
+
+
+def probe_at(port: str, timeout: float = 0.8) -> bool:
+    """True if *port* answers a bare AT command with OK.  Never raises."""
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(fd)
+        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
+                   | termios.ISTRIP | termios.INLCR | termios.IGNCR
+                   | termios.ICRNL | termios.IXON)
+        oflag &= ~termios.OPOST
+        lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON
+                   | termios.ISIG | termios.IEXTEN)
+        cflag &= ~(termios.CSIZE | termios.PARENB)
+        cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
+        cc[termios.VMIN] = 0
+        cc[termios.VTIME] = 0
+        termios.tcsetattr(
+            fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc]
+        )
+        termios.tcflush(fd, termios.TCIOFLUSH)
+        os.write(fd, b"AT\r")
+        deadline = time.monotonic() + timeout
+        buf = b""
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
+            if not ready:
+                continue
+            try:
+                chunk = os.read(fd, 256)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if b"OK" in buf:
+                return True
+            if b"ERROR" in buf:
+                return False
+        return b"OK" in buf
+    except (OSError, termios.error):
+        return False
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def find_at_port(force: bool = False) -> str | None:
+    """Locate the modem's AT port; cached once found.
+
+    A negative result is not cached, so a dongle plugged in after the tool
+    starts is still picked up.
+    """
+    global _AT_PORT
+    if _AT_PORT and not force:
+        return _AT_PORT
+    for candidate in sorted(Path("/dev").glob("ttyUSB*")):
+        if probe_at(str(candidate)):
+            _AT_PORT = str(candidate)
+            return _AT_PORT
+    _AT_PORT = None
+    return None
+
+
+def run_dji4g_at(
+    cmd: str,
+    timeout: float = 20,
+    noninteractive: bool = False,
+    port: str | None = None,
+) -> Result:
+    """Send a raw AT command via `dji4g at --port`, avoiding auto-discovery."""
+    port = port or find_at_port()
+    args = ["at"]
+    if port:
+        args += ["--port", port]
+    args.append(cmd)
+    return run_dji4g(args, timeout=timeout, noninteractive=noninteractive)
 
 
 def dji4g_installed() -> bool:
@@ -470,8 +567,23 @@ class Installer:
     def step_dependencies(self) -> None:
         packages = APT_PACKAGES_GUI if self.with_gui else APT_PACKAGES_MENU
         self._apt_install(packages)
-        # ModemManager is required by dji4g for some operations.
+        # dji4g's preflight expects the ModemManager package, but the daemon
+        # grabs the modem's AT ports and breaks `dji4g at`/`status`; stop it.
         self._apt_install(("modemmanager",))
+        self._disable_modemmanager()
+
+    def _disable_modemmanager(self) -> None:
+        if self.dry_run:
+            info("[dry-run] would stop and disable ModemManager")
+            return
+        if not shutil.which("systemctl"):
+            return
+        result = run(["systemctl", "disable", "--now", "ModemManager"], timeout=60)
+        if result.ok:
+            info("Stopped and disabled ModemManager (it holds the modem's AT ports).")
+        else:
+            warn("Could not stop ModemManager; if AT commands fail, run: "
+                 "sudo systemctl disable --now ModemManager")
 
     def step_dji4g(self) -> None:
         if dji4g_installed():
@@ -512,13 +624,13 @@ class Installer:
             info(f"[dry-run] would apply APN '{self.apn}' and reboot the module")
             return
         info(f"Applying APN '{self.apn}' to the module ...")
-        result = run_dji4g(["at", f'AT+QICSGP=1,1,"{self.apn}","","",0'], timeout=45)
+        result = run_dji4g_at(f'AT+QICSGP=1,1,"{self.apn}","","",0', timeout=45)
         if not result.ok:
             warn("Could not set the APN via AT command; set it later with: "
                  f"dji4ghub.py apn --set {self.apn} --apply")
             return
         info("Rebooting the module to apply the APN ...")
-        run_dji4g(["at", "AT+CFUN=1,1"], timeout=45)
+        run_dji4g_at("AT+CFUN=1,1", timeout=45)
         time.sleep(5)
 
     def step_deploy(self) -> None:
@@ -613,7 +725,7 @@ class Installer:
         print(f"  APN: {self.apn}")
         print()
         print("  GUI command mapping:")
-        print("    Connect     -> sudo dji4g connect --route")
+        print(f"    Connect     -> sudo dji4g {' '.join(CONNECT_ARGS)}")
         print("    Disconnect  -> sudo dji4g disconnect")
         print("    Status      -> sudo dji4g status")
         print("    Device Info -> sudo dji4g info")
@@ -634,33 +746,46 @@ class Installer:
 # --------------------------------------------------------------------------- #
 
 
-def ecm_setup(reader=None, noninteractive: bool = False) -> Result:
+def ecm_setup(
+    reader=None,
+    noninteractive: bool = False,
+    set_usbid: bool = False,
+) -> Result:
     """Switch the dongle out of DJI's private USB mode into ECM.
 
     `reader` is an optional callable receiving each progress line, so the GUI
     can stream output while the menu prints it.  `noninteractive` makes the
     sudo calls fail fast instead of waiting for a password on a dead terminal.
+
+    The USB ID is left alone by default: dji4g v2 only recognises `2ca3:4006`,
+    and `AT+QCFG="usbnet",1` is enough to get the ECM interface.  Pass
+    `set_usbid=True` (CLI: `dji4ghub ecm --usbid`) for the older
+    `2C7C:0125` community setup when not using dji4g v2.
     """
     emit = reader or (lambda line: print(line))
-    steps = (
-        (["at", 'AT+QCFG="usbnet",1'], "Set USB mode to ECM"),
-        (["at", f'AT+QCFG="usbid",{QTEL_USBID}'], "Set USB ID to Quectel EC25 (2C7C:0125)"),
-        (["at", "AT+CFUN=1,1"], "Reboot module"),
-    )
+    steps: list[tuple[str, str]] = [('AT+QCFG="usbnet",1', "Set USB mode to ECM")]
+    if set_usbid:
+        steps.append((f'AT+QCFG="usbid",{QTEL_USBID}',
+                      "Set USB ID to Quectel EC25 (2C7C:0125)"))
+    steps.append(("AT+CFUN=1,1", "Reboot module"))
+
     emit("--- First-Time ECM Setup ---")
+    emit("USB ID left unchanged (dji4g v2 expects 2ca3:4006)." if not set_usbid
+         else "Setting USB ID to 2C7C:0125 (dji4g v2 will no longer find it).")
     last = Result(0, "")
-    for index, (args, label) in enumerate(steps, 1):
-        emit(f"[{index}/3] {label} ...")
-        last = run_dji4g(args, timeout=45, noninteractive=noninteractive)
+    total = len(steps)
+    for index, (command, label) in enumerate(steps, 1):
+        emit(f"[{index}/{total}] {label} ...")
+        last = run_dji4g_at(command, timeout=45, noninteractive=noninteractive)
         emit(last.out.strip() or "(no output)")
         if not last.ok and index == 1:
             emit("ERROR: Could not switch to ECM mode. Is the dongle connected?")
             return last
-        if not last.ok and index == 2:
+        if not last.ok and "usbid" in command:
             emit("WARNING: Could not set the USB ID; you may need to do it manually.")
     emit("Setup commands sent.")
-    emit("IMPORTANT: physically unplug and replug the dongle so the system "
-         "re-detects it in ECM mode.")
+    emit("If the dongle does not reappear on its own, physically unplug and "
+         "replug it so the system re-detects it in ECM mode.")
     return last
 
 
@@ -668,13 +793,13 @@ def apply_apn(apn: str, emit=None) -> bool:
     """Set the PDP context APN and reboot the module.  True on success."""
     emit = emit or (lambda line: print(line))
     emit(f'[1/2] Setting APN to "{apn}" ...')
-    result = run_dji4g(["at", f'AT+QICSGP=1,1,"{apn}","","",0'], timeout=45)
+    result = run_dji4g_at(f'AT+QICSGP=1,1,"{apn}","","",0', timeout=45)
     emit(result.out.strip() or "(no output)")
     if not result.ok:
         emit("ERROR: Could not set the APN.")
         return False
     emit("[2/2] Rebooting module to apply ...")
-    result = run_dji4g(["at", "AT+CFUN=1,1"], timeout=45)
+    result = run_dji4g_at("AT+CFUN=1,1", timeout=45)
     emit(result.out.strip() or "(no output)")
     emit("APN set. The module is rebooting - wait about 10 seconds, then connect.")
     return True
@@ -757,7 +882,7 @@ def menu_loop(apn: str | None = None) -> int:
             _pause()
         elif choice in {"1", "2", "3", "4", "5", "7"}:
             args = {
-                "1": ["connect", "--route"],
+                "1": CONNECT_ARGS,
                 "2": ["disconnect"],
                 "3": ["status"],
                 "4": ["info"],
@@ -813,16 +938,18 @@ def _pause() -> None:
 def _usb_mode_state() -> bool | None:
     """Probe `AT+QCFG="usbnet"` for ECM mode: True, False, or None if unknown.
 
-    None means sudo could not run without a password, so we cannot tell - in
-    that case the menu stays quiet rather than printing a misleading hint.
+    None means sudo could not run without a password or no AT port was found,
+    so we cannot tell - in that case the menu stays quiet rather than printing
+    a misleading hint.
     """
-    result = run_dji4g(["at", 'AT+QCFG="usbnet"'], timeout=15, noninteractive=True)
-    if result.ok:
-        return bool(re.search(r'usbnet.*\b1\b', result.out))
-    lowered = result.out.lower()
-    if any(token in lowered for token in ("password", "terminal is required", "not installed")):
+    port = find_at_port()
+    if not port:
         return None
-    return False
+    result = run_dji4g_at('AT+QCFG="usbnet"', timeout=15,
+                          noninteractive=True, port=port)
+    if not result.ok:
+        return None
+    return bool(re.search(r'usbnet.*\b1\b', result.out))
 
 
 # --------------------------------------------------------------------------- #
@@ -961,12 +1088,12 @@ def run_gui(apn: str | None = None) -> int:
             if not messagebox.askyesno(
                 "First-Time ECM Setup",
                 "Switch the dongle into ECM mode?\n\n"
-                "This sends three AT commands:\n"
+                "This sends two AT commands:\n"
                 '  AT+QCFG="usbnet",1          (ECM mode)\n'
-                '  AT+QCFG="usbid",11388,293   (Quectel EC25 USB ID)\n'
                 "  AT+CFUN=1,1                 (reboot module)\n\n"
-                "Run this only once per dongle.\n"
-                "You must unplug and replug the dongle afterwards.",
+                "The USB ID is left at 2ca3:4006, which dji4g v2 expects.\n"
+                "Run this only once per dongle; unplug and replug the dongle "
+                "afterwards if it does not reappear on its own.",
                 icon="warning", parent=self.root):
                 return
             self._run_in_thread(self._run_ecm_sequence)
@@ -989,7 +1116,7 @@ def run_gui(apn: str | None = None) -> int:
         # -- buttons --------------------------------------------------- #
 
         def on_connect(self):
-            self._run_async(["connect", "--route"])
+            self._run_async(CONNECT_ARGS)
 
         def on_disconnect(self):
             self._run_async(["disconnect"])
@@ -1065,7 +1192,10 @@ def build_parser() -> argparse.ArgumentParser:
     apn_cmd.add_argument("--detect", action="store_true",
                          help="read the SIM and suggest an APN")
 
-    sub.add_parser("ecm", help="switch the dongle into ECM mode (first-time setup)")
+    ecm_cmd = sub.add_parser("ecm", help="switch the dongle into ECM mode (first-time setup)")
+    ecm_cmd.add_argument("--usbid", action="store_true",
+                         help="also rewrite the USB ID to 2C7C:0125 "
+                              "(old community setup; dji4g v2 will stop finding the dongle)")
     return parser
 
 
@@ -1147,7 +1277,7 @@ def main(argv: list[str] | None = None) -> int:
     if command == "apn":
         return cmd_apn(args)
     if command == "ecm":
-        return 0 if ecm_setup().ok else 1
+        return 0 if ecm_setup(set_usbid=args.usbid).ok else 1
     parser.print_help()
     return 0
 

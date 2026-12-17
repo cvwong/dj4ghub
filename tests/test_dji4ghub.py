@@ -250,3 +250,162 @@ def test_main_apn_set_writes_config(monkeypatch, tmp_path):
 def test_main_apn_set_rejects_invalid(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert mod.main(["apn", "--set", "bad apn"]) == 2
+
+
+# --------------------------------------------------------------------------- #
+# AT port handling (dji4g's auto-discovery hangs on some devices)
+# --------------------------------------------------------------------------- #
+
+
+def test_probe_at_missing_port_is_false():
+    assert mod.probe_at("/dev/this-port-does-not-exist") is False
+
+
+def test_find_at_port_probes_until_ok(monkeypatch):
+    class FakeDev:
+        def glob(self, pattern):
+            return iter(["/dev/ttyUSB0", "/dev/ttyUSB2"])
+
+    probed = []
+
+    def fake_probe(port, timeout=0.8):
+        probed.append(port)
+        return port.endswith("2")
+
+    monkeypatch.setattr(mod, "Path", lambda p: FakeDev())
+    monkeypatch.setattr(mod, "probe_at", fake_probe)
+    monkeypatch.setattr(mod, "_AT_PORT", None)
+    assert mod.find_at_port() == "/dev/ttyUSB2"
+    assert probed == ["/dev/ttyUSB0", "/dev/ttyUSB2"]
+
+
+def test_find_at_port_remembers_the_port(monkeypatch):
+    monkeypatch.setattr(mod, "Path", lambda p: (_ for _ in ()).throw(AssertionError))
+    monkeypatch.setattr(mod, "_AT_PORT", "/dev/ttyUSB2")
+    assert mod.find_at_port() == "/dev/ttyUSB2"
+
+
+def test_run_dji4g_at_passes_port(monkeypatch):
+    seen = {}
+
+    def fake_run_dji4g(args, timeout=60, noninteractive=False):
+        seen["args"] = args
+        return mod.Result(0, "OK")
+
+    monkeypatch.setattr(mod, "find_at_port", lambda force=False: "/dev/ttyUSB2")
+    monkeypatch.setattr(mod, "run_dji4g", fake_run_dji4g)
+    assert mod.run_dji4g_at('AT+QCFG="usbnet"', timeout=5).ok
+    assert seen["args"] == ["at", "--port", "/dev/ttyUSB2", 'AT+QCFG="usbnet"']
+
+
+def test_run_dji4g_at_falls_back_without_port(monkeypatch):
+    seen = {}
+
+    def fake_run_dji4g(args, timeout=60, noninteractive=False):
+        seen["args"] = args
+        return mod.Result(127, "not found")
+
+    monkeypatch.setattr(mod, "find_at_port", lambda force=False: None)
+    monkeypatch.setattr(mod, "run_dji4g", fake_run_dji4g)
+    assert not mod.run_dji4g_at("AT", timeout=5).ok
+    assert seen["args"] == ["at", "AT"]
+
+
+# --------------------------------------------------------------------------- #
+# ECM setup: USB ID is left alone for dji4g v2
+# --------------------------------------------------------------------------- #
+
+
+def _record_at(monkeypatch):
+    seen = []
+
+    def fake_at(cmd, timeout=20, noninteractive=False, port=None):
+        seen.append(cmd)
+        return mod.Result(0, "OK")
+
+    monkeypatch.setattr(mod, "run_dji4g_at", fake_at)
+    return seen
+
+
+def test_ecm_setup_keeps_usbid_by_default(monkeypatch):
+    seen = _record_at(monkeypatch)
+    assert mod.ecm_setup().ok
+    assert seen == ['AT+QCFG="usbnet",1', "AT+CFUN=1,1"]
+
+
+def test_ecm_setup_can_set_usbid(monkeypatch):
+    seen = _record_at(monkeypatch)
+    assert mod.ecm_setup(set_usbid=True).ok
+    assert seen == ['AT+QCFG="usbnet",1',
+                    'AT+QCFG="usbid",11388,293',
+                    "AT+CFUN=1,1"]
+
+
+def test_apply_apn_uses_explicit_port_path(monkeypatch):
+    seen = _record_at(monkeypatch)
+    assert mod.apply_apn("internet")
+    assert seen == ['AT+QICSGP=1,1,"internet","","",0', "AT+CFUN=1,1"]
+
+
+def test_connect_args_are_one_shot():
+    # dji4g v2 blocks on a reconnect watchdog unless --no-reconnect is given.
+    assert "--no-reconnect" in mod.CONNECT_ARGS
+    assert "--route" in mod.CONNECT_ARGS
+
+
+# --------------------------------------------------------------------------- #
+# ECM hint must not lie
+# --------------------------------------------------------------------------- #
+
+
+def test_usb_mode_state_unknown_without_port(monkeypatch):
+    monkeypatch.setattr(mod, "find_at_port", lambda force=False: None)
+    assert mod._usb_mode_state() is None
+
+
+def test_usb_mode_state_unavailable_is_unknown(monkeypatch):
+    monkeypatch.setattr(mod, "find_at_port", lambda force=False: "/dev/ttyUSB2")
+    monkeypatch.setattr(mod, "run_dji4g_at",
+                        lambda *a, **k: mod.Result(124, "timed out"))
+    assert mod._usb_mode_state() is None
+
+
+def test_usb_mode_state_true_and_false(monkeypatch):
+    monkeypatch.setattr(mod, "find_at_port", lambda force=False: "/dev/ttyUSB2")
+    monkeypatch.setattr(mod, "run_dji4g_at",
+                        lambda *a, **k: mod.Result(0, '+QCFG: "usbnet",1\r\nOK'))
+    assert mod._usb_mode_state() is True
+    monkeypatch.setattr(mod, "run_dji4g_at",
+                        lambda *a, **k: mod.Result(0, '+QCFG: "usbnet",0\r\nOK'))
+    assert mod._usb_mode_state() is False
+
+
+# --------------------------------------------------------------------------- #
+# Installer stops ModemManager
+# --------------------------------------------------------------------------- #
+
+
+def test_installer_disables_modemmanager(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mod.shutil, "which", lambda name: "/usr/bin/systemctl")
+    monkeypatch.setattr(mod, "run", lambda cmd, **kw: (calls.append(cmd), mod.Result(0, ""))[1])
+    inst = mod.Installer(apn="diginet", with_gui=False, target="cardputer-zero")
+    inst._disable_modemmanager()
+    assert calls == [["systemctl", "disable", "--now", "ModemManager"]]
+
+
+def test_installer_dry_run_does_not_touch_modemmanager(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mod.shutil, "which", lambda name: "/usr/bin/systemctl")
+    monkeypatch.setattr(mod, "run", lambda cmd, **kw: (calls.append(cmd), mod.Result(0, ""))[1])
+    inst = mod.Installer(apn="diginet", with_gui=False, target="cardputer-zero",
+                         dry_run=True)
+    inst._disable_modemmanager()
+    assert calls == []
+
+
+def test_parser_ecm_usbid_flag():
+    args = mod.build_parser().parse_args(["ecm", "--usbid"])
+    assert args.command == "ecm"
+    assert args.usbid is True
+    assert mod.build_parser().parse_args(["ecm"]).usbid is False

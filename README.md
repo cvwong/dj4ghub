@@ -101,6 +101,8 @@ sudo python3 install.py install --target cardputer-zero
 
 Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
 
+Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
+
 ```
 =========================================
       DJI 4G DONGLE CONTROL PANEL
@@ -122,17 +124,18 @@ Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, p
 
 ## ⚙️ First-Time Setup (ECM Mode)
 
-The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup (**`dji4ghub ecm`**, **Option 0** in the menu, or the GUI's **First-Time ECM Setup** button) performs three AT commands:
+The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup (**`dji4ghub ecm`**, **Option 0** in the menu, or the GUI's **First-Time ECM Setup** button) performs two AT commands:
 
 | Step | AT Command | Purpose |
 | :--- | :--- | :--- |
 | 1 | `AT+QCFG="usbnet",1` | Switch to **ECM mode** (best support on Linux) |
-| 2 | `AT+QCFG="usbid",11388,293` | Set VID:PID to **`2C7C:0125`** (Quectel EC25) — lets `cdc_ether` and the `option` driver bind automatically |
-| 3 | `AT+CFUN=1,1` | Reboot the module to apply changes |
+| 2 | `AT+CFUN=1,1` | Reboot the module to apply changes |
 
-These settings are **saved to the module's NVRAM** — you only need to do this once.
+These settings are **saved to the module's NVRAM** — you only need to do this once. The module normally re-enumerates on its own; if `usb0` does not appear, unplug and replug the dongle.
 
-> ⚠️ **Do not use RNDIS mode** (`usbnet=1` or `usbnet=2` are ECM/other; RNDIS is poorly supported on Linux). The ECM + Quectel VID/PID combination is the community-verified working setup.
+> ℹ️ **The USB ID is left at `2ca3:4006`.** `dji4g` v2 only recognises that ID, so rewriting it to the Quectel EC25 ID (`2C7C:0125`) would make `dji4g` stop finding the dongle. If you are not on `dji4g` v2 and need the old community setup, pass `--usbid` (`sudo dji4ghub ecm --usbid`, or `AT+QCFG="usbid",11388,293`).
+
+> ⚠️ **Do not use RNDIS mode** (RNDIS is poorly supported on Linux). `usbnet=1` (ECM) is the working mode.
 
 ---
 
@@ -140,7 +143,7 @@ These settings are **saved to the module's NVRAM** — you only need to do this 
 
 The installer asks for the APN during setup — press **Enter** to keep `diginet`, or type your carrier's value. With the dongle connected it first reads the IMSI and proposes the matching APN for Malaysian carriers — Digi `diginet`, Celcom `celcom3g`, Maxis `internet`, U Mobile `my3g`, Yes `yesnet`, unifi `Unifi`, Tune Talk `tunetalk`. Detection is best-effort: it needs the dongle present, and MVNOs that share a host network's MNC are detected as the host (e.g. an XOX SIM on Celcom suggests `celcom3g`), so override manually if needed.
 
-The choice is saved once, to `~/.config/dji4g-hub/apn` (`$XDG_CONFIG_HOME` honoured), and **both front-ends read that same file**. Change it at any time:
+The choice is saved once, to `~/.config/dji4g-hub/apn` (`$XDG_CONFIG_HOME` honoured), and **both front-ends read that same file**. It is applied to the module with `AT+QICSGP` (menu Option 8 or `dji4ghub apn --apply`); note that `dji4g connect --apn` is ignored by `dji4g` v2, so use the AT path. Change it at any time:
 
 ```bash
 dji4ghub apn --show                 # current value
@@ -186,10 +189,12 @@ The Quectel EG25-G supports all bands used by CelcomDigi, Maxis, and U Mobile in
 | Symptom | Likely Cause | Fix |
 | :--- | :--- | :--- |
 | `dji4g: command not found` | Backend not installed | `curl -fsSL https://dji-4g-modem.sao.sh/install.sh \| sh` |
-| `AT commands return nothing` | ModemManager is holding the AT port | `sudo systemctl stop ModemManager` temporarily, or check `sudo mmcli -L` |
+| `AT commands return nothing` | ModemManager is holding the AT port | The installer stops and disables ModemManager; re-run it or `sudo systemctl disable --now ModemManager` |
 | `dji4g status` shows "not found" | Dongle not in ECM mode | Run `sudo dji4ghub ecm`, then unplug/replug |
-| `usb0` never appears | Wrong USB mode | Confirm with `sudo dji4g at 'AT+QCFG="usbnet"'` — should return `usbnet=1` |
-| Connects but no internet | Wrong APN | `dji4ghub apn --set <apn> --apply` |
+| `usb0` never appears | Wrong USB mode | Confirm with `sudo dji4ghub apn --show` / `sudo dji4g at --port /dev/ttyUSB2 'AT+QCFG="usbnet"'` — should return `usbnet=1` |
+| Connects but no internet | Wrong APN | `dji4ghub apn --set <apn> --apply` (also try `dji4ghub apn --detect`) |
+| Menu "Connect" hangs or times out | `dji4g connect` runs a foreground reconnect watchdog | The UI uses `--no-reconnect`; for a persistent watchdog run `sudo dji4g connect --route` in its own terminal |
+| `dji4g at`/`status` hangs intermittently | dji4g v2 auto AT-port discovery bug with several ttyUSB nodes | `dji4ghub` passes `--port` explicitly; for manual use: `sudo dji4g at --port /dev/ttyUSB2 'ATI'` |
 | GUI: "Cannot open a display" | No graphical session | Use the text menu: `dji4ghub menu` |
 | GUI buttons do nothing | No NOPASSWD rule, so `sudo -n` fails | Re-run `sudo dji4ghub install` (it installs the rule), or run the menu, which prompts for a password |
 | `sudo` asks for a password each time | No NOPASSWD rule (the installer adds one for the GUI; the menu prompts) | Configure `sudoers` or run the menu with `sudo` once |
@@ -208,6 +213,8 @@ python3 -m pytest tests/ -q
 ```
 
 `pytest` is a development-only dependency; the shipped script imports nothing outside the standard library.
+
+> **Known dji4g v2 quirks** the wrapper works around: `dji4g at` without `--port` can hang on multi-ttyUSB systems (we discover the AT port and pass `--port`); `dji4g connect` blocks on a reconnect watchdog unless `--no-reconnect` is passed; `dji4g connect --apn` is ignored (APN is set with `AT+QICSGP`); and ModemManager must not hold the AT ports (the installer disables it).
 
 To rehearse a deployment without touching the system:
 

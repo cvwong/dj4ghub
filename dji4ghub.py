@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -66,6 +66,7 @@ DJI_USB_VID = "2ca3"
 DJI_USB_PID = "4006"
 DJI4G_PATCH_MARKER = "DJI4GHUB_AT_PORT_ORDER"
 DJI4G_HELPER_MARKER = "DJI4GHUB_AT_HELPER"
+DJI4G_SMS_MARKER = "DJI4GHUB_SMS_HELPER"
 CARD_LAUNCHER = Path("/usr/local/bin/cz-menu-theme")
 CARD_LAUNCHER_MARKER = "DJI4GHUB_LAUNCHER"
 
@@ -259,6 +260,56 @@ def run_dji4g_checked(args: list[str], timeout: float = 60) -> Result:
 _AT_PORT: str | None = None
 
 
+def _configure_raw(fd: int) -> None:
+    try:
+        iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(fd)
+        iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
+                   | termios.ISTRIP | termios.INLCR | termios.IGNCR
+                   | termios.ICRNL | termios.IXON)
+        oflag &= ~termios.OPOST
+        lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON
+                   | termios.ISIG | termios.IEXTEN)
+        cflag &= ~(termios.CSIZE | termios.PARENB)
+        cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
+        cc[termios.VMIN] = 0
+        cc[termios.VTIME] = 0
+        termios.tcsetattr(
+            fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc]
+        )
+        termios.tcflush(fd, termios.TCIOFLUSH)
+    except termios.error:
+        pass
+
+
+def _open_at_port(port: str) -> int | None:
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    _configure_raw(fd)
+    return fd
+
+
+def _read_until(fd: int, timeout: float, stop_tokens: tuple[bytes, ...]) -> str:
+    deadline = time.monotonic() + timeout
+    chunks: list[bytes] = []
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
+        if not ready:
+            continue
+        try:
+            data = os.read(fd, 512)
+        except OSError:
+            break
+        if not data:
+            break
+        chunks.append(data)
+        joined = b"".join(chunks)
+        if any(token in joined for token in stop_tokens):
+            break
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
 def at_exchange(port: str, command: str, timeout: float = 3.0) -> str:
     """Send one AT command on *port* and return the response text.
 
@@ -267,47 +318,46 @@ def at_exchange(port: str, command: str, timeout: float = 3.0) -> str:
     its timed background reader can keep the port busy).  Returns as soon as
     OK or ERROR appears instead of waiting out the whole timeout.
     """
-    try:
-        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    except OSError:
+    fd = _open_at_port(port)
+    if fd is None:
         return ""
     try:
-        try:
-            iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(fd)
-            iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK
-                       | termios.ISTRIP | termios.INLCR | termios.IGNCR
-                       | termios.ICRNL | termios.IXON)
-            oflag &= ~termios.OPOST
-            lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON
-                       | termios.ISIG | termios.IEXTEN)
-            cflag &= ~(termios.CSIZE | termios.PARENB)
-            cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
-            cc[termios.VMIN] = 0
-            cc[termios.VTIME] = 0
-            termios.tcsetattr(
-                fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc]
-            )
-            termios.tcflush(fd, termios.TCIOFLUSH)
-        except termios.error:
-            pass
         os.write(fd, (command + "\r").encode("utf-8", "replace"))
-        deadline = time.monotonic() + timeout
-        chunks: list[bytes] = []
-        while time.monotonic() < deadline:
-            ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
-            if not ready:
-                continue
-            try:
-                data = os.read(fd, 512)
-            except OSError:
-                break
-            if not data:
-                break
-            chunks.append(data)
-            joined = b"".join(chunks)
-            if b"OK" in joined or b"ERROR" in joined:
-                break
-        return b"".join(chunks).decode("utf-8", "replace")
+        return _read_until(fd, timeout, (b"OK", b"ERROR"))
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def sms_send(port: str, phone: str, message: str,
+             timeout: float = 15.0) -> tuple[bool, str]:
+    """Send an SMS, holding the port open for the whole CMGS exchange.
+
+    dji4g's original implementation writes AT+CMGS, closes the port, reopens
+    it to write the body and reopens it again to read the reply - the modem
+    sends the message but the +CMGS:/OK reply is lost, so it reports failure.
+    Returns (success, text); on success *text* is the modem reply.
+    """
+    setup = at_exchange(port, "AT+CMGF=1", 3.0)
+    if "OK" not in setup:
+        return False, "ERROR: Failed to set text mode"
+    fd = _open_at_port(port)
+    if fd is None:
+        return False, "ERROR: Could not open the AT port"
+    try:
+        os.write(fd, ('AT+CMGS="' + phone + '"\r').encode("utf-8", "replace"))
+        prompt = _read_until(fd, min(timeout, 5.0), (b">", b"ERROR"))
+        if "ERROR" in prompt:
+            return False, "ERROR: SMS send failed (check phone number format)"
+        os.write(fd, (message + "\x1a\r").encode("utf-8", "replace"))
+        response = _read_until(fd, timeout, (b"OK", b"ERROR"))
+        if "+CMGS:" in response:
+            return True, response
+        if "ERROR" in response:
+            return False, "ERROR: SMS send failed (check phone number format)"
+        return False, "ERROR: No response from modem"
     finally:
         try:
             os.close(fd)
@@ -444,6 +494,27 @@ def _patch_scan_order(text: str) -> str:
     return text.replace(body, body.replace(needle, replacement, 1), 1)
 
 
+_SMS_HELPER_TEMPLATE = """_at_send_sms() {
+    local port="$1" phone="$2" msg="$3" t="${4:-15}"  # __MARKER__
+    if command -v python3 >/dev/null 2>&1 && [ -f /opt/dji4g-hub/dji4ghub.py ]; then
+        python3 /opt/dji4g-hub/dji4ghub.py _sms-send "$port" "$phone" "$msg" "$t" 2>/dev/null
+        return $?
+    fi
+    _at_send_sms_fallback "$port" "$phone" "$msg" "$t"
+}
+"""
+
+
+def _patch_sms_helper(text: str) -> str:
+    match = re.search(r"_at_send_sms\(\) \{.*?\n\}", text, re.S)
+    if not match:
+        return text
+    original = match.group(0)
+    fallback = original.replace("_at_send_sms()", "_at_send_sms_fallback()", 1)
+    replacement = _SMS_HELPER_TEMPLATE.replace("__MARKER__", DJI4G_SMS_MARKER) + "\n" + fallback
+    return text.replace(original, replacement, 1)
+
+
 def _patch_at_helper(text: str) -> str:
     match = re.search(r"_at_send_raw\(\) \{.*?\n\}", text, re.S)
     if not match:
@@ -466,6 +537,8 @@ def patch_dji4g_source(text: str) -> str:
         text = _patch_scan_order(text)
     if DJI4G_HELPER_MARKER not in text:
         text = _patch_at_helper(text)
+    if DJI4G_SMS_MARKER not in text:
+        text = _patch_sms_helper(text)
     return text
 
 
@@ -771,7 +844,8 @@ class Installer:
         except OSError as exc:
             warn(f"Could not read {path}: {exc}")
             return
-        if DJI4G_PATCH_MARKER in original and DJI4G_HELPER_MARKER in original:
+        if (DJI4G_PATCH_MARKER in original and DJI4G_HELPER_MARKER in original
+                and DJI4G_SMS_MARKER in original):
             info("dji4g AT handling already patched.")
             return
         patched = patch_dji4g_source(original)
@@ -786,7 +860,7 @@ class Installer:
         except OSError as exc:
             warn(f"Could not patch dji4g: {exc}")
             return
-        info("Patched dji4g AT handling (port scan order + single-fd AT helper).")
+        info("Patched dji4g AT/SMS handling (port scan order + single-fd helpers).")
 
     def _install_at_port_support(self) -> None:
         """Make the AT ports appear on this boot and every boot after."""
@@ -1701,6 +1775,21 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(at_exchange(argv[1], argv[2], timeout))
         sys.stdout.flush()
         return 0
+
+    if argv and argv[0] == "_sms-send":
+        # Internal helper used by the patched dji4g SMS path.
+        if len(argv) < 4:
+            error("usage: dji4ghub.py _sms-send PORT PHONE MESSAGE [TIMEOUT]")
+            return 2
+        timeout = float(argv[4]) if len(argv) > 4 else 15.0
+        success, text = sms_send(argv[1], argv[2], argv[3], timeout)
+        if success:
+            match = re.search(r"\+CMGS:\s*(\S+)", text)
+            sys.stdout.write("OK +CMGS: " + (match.group(1) if match else "?") + "\n")
+        else:
+            sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+        return 0 if success else 1
 
     parser = build_parser()
     args = parser.parse_args(argv)

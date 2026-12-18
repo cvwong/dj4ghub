@@ -669,3 +669,100 @@ def test_compact_menu_back_key(monkeypatch, capsys):
     assert mod.compact_menu("internet") == 0
     out = capsys.readouterr().out
     assert "DJI 4G DONGLE" in out
+
+
+# --------------------------------------------------------------------------- #
+# dji4g SMS helper patch (message sent but reported as failed)
+# --------------------------------------------------------------------------- #
+
+DJI4G_SMS_SAMPLE = '''_at_send_sms() {
+    local port="$1" phone="$2" msg="$3" t="${4:-15}"
+    resp=$(_at_send_raw "$port" "AT+CMGF=1" 3 2>/dev/null)
+    printf '%s\\r' "AT+CMGS=\\"$phone\\"" > "$port"
+    printf '%s\\x1a\\r' "$msg" > "$port"
+    resp=$(timeout "$t" cat "$port" 2>/dev/null)
+    echo "OK +CMGS: $mr"
+}
+'''
+
+
+def test_patch_dji4g_replaces_sms_helper_with_sms_send_delegate():
+    patched = mod.patch_dji4g_source(DJI4G_SMS_SAMPLE)
+    assert mod.DJI4G_SMS_MARKER in patched
+    assert "_sms-send" in patched
+    assert "_at_send_sms_fallback()" in patched   # original kept as fallback
+    import subprocess
+    proc = subprocess.run(["bash", "-n"], input=patched, text=True,
+                          capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_patch_dji4g_sms_is_idempotent():
+    once = mod.patch_dji4g_source(DJI4G_SMS_SAMPLE)
+    assert mod.patch_dji4g_source(once) == once
+
+
+def _fake_sms_modem(master: int, mode: str = "ok"):
+    import os, threading
+    def run():
+        buf = b""
+        while True:
+            try:
+                data = os.read(master, 256)
+            except OSError:
+                return
+            if not data:
+                continue
+            buf += data
+            if b"AT+CMGF=1" in buf:
+                os.write(master, b"\r\nOK\r\n"); buf = b""
+            elif b"AT+CMGS=" in buf:
+                os.write(master, b"\r\n> "); buf = b""
+            elif b"\x1a" in buf:
+                if mode == "ok":
+                    os.write(master, b"\r\n+CMGS: 42\r\n\r\nOK\r\n")
+                else:
+                    os.write(master, b"\r\nERROR\r\n")
+                buf = b""
+    threading.Thread(target=run, daemon=True).start()
+
+
+def test_sms_send_fake_modem_success():
+    import os, pty
+    master, slave = pty.openpty()
+    port = os.ttyname(slave)
+    _fake_sms_modem(master, "ok")
+    try:
+        success, text = mod.sms_send(port, "+60123456789", "hello", timeout=3)
+    finally:
+        os.close(master); os.close(slave)
+    assert success
+    assert "+CMGS: 42" in text
+
+
+def test_sms_send_fake_modem_error():
+    import os, pty
+    master, slave = pty.openpty()
+    port = os.ttyname(slave)
+    _fake_sms_modem(master, "error")
+    try:
+        success, text = mod.sms_send(port, "+60123456789", "hello", timeout=3)
+    finally:
+        os.close(master); os.close(slave)
+    assert not success
+    assert "ERROR" in text
+
+
+def test_sms_send_cli_success(monkeypatch, capsys):
+    monkeypatch.setattr(mod, "sms_send",
+                        lambda *a, **k: (True, "\r\n+CMGS: 7\r\n\r\nOK\r\n"))
+    assert mod.main(["_sms-send", "/dev/x", "+601", "hi", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "OK +CMGS: 7" in out
+
+
+def test_sms_send_cli_failure(monkeypatch, capsys):
+    monkeypatch.setattr(mod, "sms_send",
+                        lambda *a, **k: (False, "ERROR: No response from modem"))
+    assert mod.main(["_sms-send", "/dev/x", "+601", "hi", "5"]) == 1
+    assert "ERROR" in capsys.readouterr().out

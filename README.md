@@ -106,7 +106,7 @@ sudo python3 install.py install --target cardputer-zero
 
 Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
 
-**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, h Hotspot, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
+**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, h Hotspot, p Set hotspot Wi-Fi, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
 
 Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
 
@@ -124,6 +124,7 @@ Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, be
  7) Run Diagnostic Test
  8) Set APN (diginet) & Reboot Module
  h) Hotspot (start/stop)
+ p) Hotspot SSID/password
  9) Exit
 =========================================
 ```
@@ -183,15 +184,17 @@ The correct APN depends on your carrier and plan:
 dj4ghub can share the 4G connection over Wi-Fi using NetworkManager's **shared mode** (DHCP + NAT). It picks a free, AP-capable Wi-Fi interface so it does not take down the link you are managing the device over; if every AP-capable interface is busy it refuses to switch unless you pass `--force`.
 
 ```bash
+dji4ghub hotspot set --ssid DJI4G --password 'secret123'   # save settings without starting
+dji4ghub hotspot set                                       # prompt for SSID/password
 sudo dji4ghub hotspot start                # auto-pick a free AP-capable Wi-Fi interface
 sudo dji4ghub hotspot start --iface wlan0 --ssid DJI4G --password 'secret123'
 dji4ghub hotspot status
 sudo dji4ghub hotspot stop
 ```
 
-- The SSID defaults to `DJI4G-<hostname>`; the WPA2 password is generated and saved to `~/.config/dji4g-hub/hotspot.json` (shown by `hotspot start`/`hotspot status`), and reused on the next start. `--ssid`/`--password` override and update it.
+- The SSID defaults to `DJI4G-<hostname>`; the WPA2 password is generated and saved to `~/.config/dji4g-hub/hotspot.json` (shown by `hotspot start`/`hotspot status`), and reused on the next start. Set your own with `dji4ghub hotspot set --ssid ... --password ...`, the interactive `dji4ghub hotspot set`, the GUI's Start Hotspot dialog, or the `p) Hotspot SSID/password` entry in the text/compact menus.
 - Clients get addresses from `10.42.0.0/24` (gateway `10.42.0.1`) and are NATed out through the current default route — normally `usb0` (4G). The command warns if the default route is not the dongle.
-- Also available as **`h) Hotspot`** in the text menu, the **`h`** key in the Cardputer compact menu, and the **Hotspot: on/off** button in the GUI.
+- Also available as **`h) Hotspot`** in the text menu, the **`h`** key in the Cardputer compact menu, and the **Hotspot: on/off** button in the GUI (which opens a small SSID/password dialog when starting).
 - Requires NetworkManager with `dnsmasq-base` and `nftables` (the installer installs them) and an AP-capable Wi-Fi adapter; check with `nmcli -f WIFI-PROPERTIES.AP device show wlan0`.
 - **Single Wi-Fi adapter:** if the only AP-capable interface is also your current network link, starting the hotspot switches it to AP mode and drops that connection. Use a second interface, manage over the hotspot itself, or pass `--iface <name> --force`. The GUI offers a confirmation dialog for taking over the busy interface; CLI and menus need `--force`.
 - `wlan0` on the Cardputer Zero is 2.4 GHz only; 5 GHz needs the USB adapter (`wlan1`). Use `--band bg|a` and `--channel N` to force a band/channel.

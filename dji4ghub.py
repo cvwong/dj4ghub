@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.7.3"
+__version__ = "2.8.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -957,6 +957,76 @@ def hotspot_status_command() -> int:
     return 0
 
 
+def hotspot_set(ssid: str | None = None, password: str | None = None, emit=None) -> int:
+    """Save hotspot SSID/password without starting the AP."""
+    emit = emit or (lambda line: print(line))
+    settings = load_hotspot_settings()
+    if ssid is None and password is None:
+        return hotspot_settings_prompt()
+    if ssid is not None:
+        ssid = ssid.strip()
+        if not valid_ssid(ssid):
+            emit(f"ERROR: invalid SSID {ssid!r} (1-32 bytes, no newlines).")
+            return 2
+        settings["ssid"] = ssid
+    if password is not None:
+        if not valid_hotspot_password(password):
+            emit("ERROR: Wi-Fi password must be 8-63 printable ASCII characters.")
+            return 2
+        settings["password"] = password
+    if not settings.get("ssid"):
+        settings["ssid"] = default_hotspot_ssid()
+    if not settings.get("password"):
+        settings["password"] = generate_hotspot_password()
+    if not save_hotspot_settings(settings):
+        emit("ERROR: could not save hotspot settings.")
+        return 1
+    emit(f"Saved hotspot settings: SSID '{settings['ssid']}', password '{settings['password']}'.")
+    active, _ = hotspot_state()
+    emit("Hotspot is running; restart it to apply." if active else
+         "Run 'dji4ghub hotspot start' to use them.")
+    return 0
+
+
+def hotspot_settings_prompt() -> int:
+    settings = load_hotspot_settings()
+    ssid = settings.get("ssid") or default_hotspot_ssid()
+    password = settings.get("password") or ""
+    print(f"Current hotspot SSID: {ssid}")
+    if password:
+        print(f"Current hotspot password: {password}")
+    try:
+        answer = input(f"Hotspot SSID [{ssid}]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    if answer:
+        if not valid_ssid(answer):
+            print("Invalid SSID (1-32 bytes, no newlines).")
+            return 2
+        ssid = answer
+    try:
+        if password:
+            answer = input(f"Hotspot password [{password}]: ").strip()
+        else:
+            answer = input("Hotspot password (8-63 chars, blank = generate): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    if answer:
+        if not valid_hotspot_password(answer):
+            print("Invalid password (8-63 printable ASCII characters).")
+            return 2
+        password = answer
+    elif not password:
+        password = generate_hotspot_password()
+    settings.update({"ssid": ssid, "password": password})
+    if not save_hotspot_settings(settings):
+        print("ERROR: could not save hotspot settings.")
+        return 1
+    print(f"Saved hotspot settings: SSID '{ssid}', password '{password}'.")
+    print("Use 'h' to start the hotspot (restart it if it is already running).")
+    return 0
+
+
 def hotspot_command(args) -> int:
     noninteractive = not sys.stdin.isatty()
     if args.action == "start":
@@ -965,6 +1035,8 @@ def hotspot_command(args) -> int:
                              noninteractive=noninteractive)
     if args.action == "stop":
         return hotspot_stop(noninteractive=noninteractive)
+    if args.action == "set":
+        return hotspot_set(args.ssid, args.password)
     return hotspot_status_command()
 
 
@@ -1512,7 +1584,7 @@ def render_compact_screen(apn: str, summary: str,
         coloured = (f" {_C_YELLOW}h{_C_RESET} {_C_WHITE}Hotspot{_C_RESET}" + lpad
                     + f" {_C_DIM}{hotspot[:max(0, inner - colw - 1)]}{_C_RESET}" + rpad)
         lines.append(_card_row(plain, coloured))
-    hint = "  press a key to select"
+    hint = "  press a key to select  (p=hotspot settings)"
     lines += [
         f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}",
         _card_row(hint, f"{_C_DIM}{hint}{_C_RESET}"),
@@ -1617,6 +1689,11 @@ def compact_menu(apn: str | None = None) -> int:
             else:
                 hotspot_start(emit=emit, noninteractive=not sys.stdin.isatty())
             wait_key()
+        elif key in ("p", "P"):
+            out.write("\033[2J\033[H")
+            out.flush()
+            hotspot_settings_prompt()
+            wait_key()
         elif key == "8":
             out.write("\033[2J\033[H")
             out.write(f"Current APN: {current}\n\n")
@@ -1696,6 +1773,7 @@ def menu_loop(apn: str | None = None) -> int:
         print(" 7) Run Diagnostic Test")
         print(f" 8) Set APN ({current}) & Reboot Module")
         print(" h) Hotspot (start/stop)")
+        print(" p) Hotspot SSID/password")
         print(" 9) Exit")
         print("=========================================")
 
@@ -1757,6 +1835,9 @@ def menu_loop(apn: str | None = None) -> int:
                 hotspot_stop()
             else:
                 hotspot_start(noninteractive=not sys.stdin.isatty())
+            _pause()
+        elif choice in ("p", "P"):
+            hotspot_settings_prompt()
             _pause()
         elif choice == "9":
             print("Exiting. Goodbye!")
@@ -1953,7 +2034,64 @@ def run_gui(apn: str | None = None) -> int:
         # -- hotspot --------------------------------------------------- #
 
         def on_hotspot(self):
-            self._run_in_thread(self._run_hotspot)
+            active, _ = hotspot_state()
+            if active:
+                self._run_in_thread(self._run_hotspot)
+            else:
+                self._open_hotspot_dialog()
+
+        def _open_hotspot_dialog(self):
+            settings = load_hotspot_settings()
+            dialog = tk.Toplevel(self.root)
+            dialog.title("Start Hotspot")
+            dialog.transient(self.root)
+            dialog.resizable(False, False)
+
+            ttk.Label(dialog, text="SSID:").grid(row=0, column=0, padx=(10, 4),
+                                                 pady=(10, 4), sticky="e")
+            ssid_var = tk.StringVar(value=settings.get("ssid") or default_hotspot_ssid())
+            ttk.Entry(dialog, textvariable=ssid_var, width=30).grid(
+                row=0, column=1, padx=(4, 10), pady=(10, 4))
+            ttk.Label(dialog, text="Password:").grid(row=1, column=0, padx=(10, 4),
+                                                     pady=4, sticky="e")
+            password_var = tk.StringVar(
+                value=settings.get("password") or generate_hotspot_password())
+            ttk.Entry(dialog, textvariable=password_var, width=30, show="*").grid(
+                row=1, column=1, padx=(4, 10), pady=4)
+            tk.Label(dialog, text="8-63 printable characters", font=("Arial", 8),
+                     fg="#555555").grid(row=2, column=1, sticky="w", padx=4)
+
+            def cancel():
+                dialog.destroy()
+
+            def start():
+                ssid = ssid_var.get().strip()
+                password = password_var.get()
+                if not valid_ssid(ssid):
+                    messagebox.showerror(
+                        "Hotspot", "SSID must be 1-32 bytes, no newlines.", parent=dialog)
+                    return
+                if not valid_hotspot_password(password):
+                    messagebox.showerror(
+                        "Hotspot", "Password must be 8-63 printable ASCII characters.",
+                        parent=dialog)
+                    return
+                updated = dict(settings)
+                updated.update({"ssid": ssid, "password": password})
+                if not save_hotspot_settings(updated):
+                    messagebox.showerror(
+                        "Hotspot", "Could not save hotspot settings.", parent=dialog)
+                    return
+                dialog.destroy()
+                self._run_in_thread(self._run_hotspot)
+
+            buttons = ttk.Frame(dialog)
+            buttons.grid(row=3, column=0, columnspan=2, pady=(8, 10))
+            ttk.Button(buttons, text="Start", command=start, width=12).grid(
+                row=0, column=0, padx=4)
+            ttk.Button(buttons, text="Cancel", command=cancel, width=12).grid(
+                row=0, column=1, padx=4)
+            dialog.grab_set()
 
         def _run_hotspot(self):
             active, _ = hotspot_state()
@@ -2110,7 +2248,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     hotspot = sub.add_parser("hotspot",
                              help="share the 4G connection over Wi-Fi (NetworkManager hotspot)")
-    hotspot.add_argument("action", choices=("start", "stop", "status"))
+    hotspot.add_argument("action", choices=("start", "stop", "status", "set"))
     hotspot.add_argument("--iface", help="Wi-Fi interface (default: auto-pick a free AP-capable one)")
     hotspot.add_argument("--ssid", help="hotspot SSID (default: DJI4G-<hostname>)")
     hotspot.add_argument("--password", help="WPA2 password (8-63 chars; generated if absent)")

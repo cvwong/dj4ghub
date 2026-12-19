@@ -944,3 +944,52 @@ def test_render_sudoers_allows_only_hotspot_start_stop():
 def test_render_sudoers_allows_forced_hotspot_start():
     text = mod.render_sudoers("cvwong")
     assert "/usr/local/bin/dji4ghub hotspot start --force" in text
+
+
+# --------------------------------------------------------------------------- #
+# Hotspot SSID/password settings
+# --------------------------------------------------------------------------- #
+
+
+def test_hotspot_set_saves_settings(monkeypatch, tmp_path):
+    monkeypatch.setattr(mod, "hotspot_config_path", lambda: tmp_path / "hotspot.json")
+    monkeypatch.setattr(mod, "hotspot_state", lambda: (False, None))
+    lines = []
+    rc = mod.hotspot_set(ssid="MyNet", password="password123", emit=lines.append)
+    assert rc == 0
+    saved = mod.load_hotspot_settings()
+    assert saved["ssid"] == "MyNet"
+    assert saved["password"] == "password123"
+    assert any("Saved hotspot settings" in line for line in lines)
+
+
+def test_hotspot_set_rejects_invalid_password(monkeypatch, tmp_path):
+    monkeypatch.setattr(mod, "hotspot_config_path", lambda: tmp_path / "hotspot.json")
+    lines = []
+    rc = mod.hotspot_set(ssid="MyNet", password="short", emit=lines.append)
+    assert rc == 2
+    assert not (tmp_path / "hotspot.json").exists()
+
+
+def test_hotspot_settings_prompt(monkeypatch, tmp_path):
+    monkeypatch.setattr(mod, "hotspot_config_path", lambda: tmp_path / "hotspot.json")
+    answers = iter(["MySSID", "mypassword123"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    rc = mod.hotspot_settings_prompt()
+    assert rc == 0
+    saved = mod.load_hotspot_settings()
+    assert saved == {"ssid": "MySSID", "password": "mypassword123"}
+
+
+def test_parser_hotspot_set():
+    args = mod.build_parser().parse_args(
+        ["hotspot", "set", "--ssid", "Net", "--password", "password123"])
+    assert args.action == "set"
+    assert args.ssid == "Net"
+    assert args.password == "password123"
+
+
+def test_compact_screen_mentions_hotspot_settings_key():
+    screen = mod.render_compact_screen("internet", "Dongle: connected - usb0 1.2.3.4",
+                                       hotspot="off")
+    assert "p=hotspot settings" in screen

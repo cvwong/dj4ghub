@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.7.0"
+__version__ = "2.7.1"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -1820,12 +1820,13 @@ def run_gui(apn: str | None = None) -> int:
                 font=("Arial", 8), fg="#555555", wraplength=560, justify="left",
             ).pack(pady=(2, 0))
 
-            ttk.Button(root, text="First-Time ECM Setup",
-                       command=self.on_ecm_setup, width=30).pack(pady=(8, 4))
-
-            self.hotspot_btn = ttk.Button(root, text="Hotspot: off",
-                                          command=self.on_hotspot, width=30)
-            self.hotspot_btn.pack(pady=(0, 4))
+            action_frame = ttk.Frame(root)
+            action_frame.pack(pady=(8, 4))
+            ttk.Button(action_frame, text="First-Time ECM Setup",
+                       command=self.on_ecm_setup, width=22).grid(row=0, column=0, padx=4)
+            self.hotspot_btn = ttk.Button(action_frame, text="Hotspot: off",
+                                          command=self.on_hotspot, width=15)
+            self.hotspot_btn.grid(row=0, column=1, padx=4)
 
             self.log_area = scrolledtext.ScrolledText(
                 root, wrap=tk.WORD, width=72, height=16,

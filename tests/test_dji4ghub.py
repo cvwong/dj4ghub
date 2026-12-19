@@ -766,3 +766,131 @@ def test_sms_send_cli_failure(monkeypatch, capsys):
                         lambda *a, **k: (False, "ERROR: No response from modem"))
     assert mod.main(["_sms-send", "/dev/x", "+601", "hi", "5"]) == 1
     assert "ERROR" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# Hotspot (NetworkManager shared mode)
+# --------------------------------------------------------------------------- #
+
+
+def test_hotspot_validation_and_generation(monkeypatch):
+    assert mod.valid_ssid("DJI4G-cardputer")
+    assert not mod.valid_ssid("")
+    assert not mod.valid_ssid("x" * 33)
+    assert mod.valid_hotspot_password("password123")
+    assert not mod.valid_hotspot_password("short")
+    assert not mod.valid_hotspot_password("x" * 64)
+    pw = mod.generate_hotspot_password()
+    assert mod.valid_hotspot_password(pw)
+    monkeypatch.setattr(mod.socket, "gethostname", lambda: "cardputer")
+    assert mod.default_hotspot_ssid() == "DJI4G-cardputer"
+
+
+def test_parse_wifi_devices_and_hotspot_active():
+    out = ("usb0:ethernet:connected\n"
+           "wlan1:wifi:connected\n"
+           "wlan0:wifi:disconnected\n"
+           "p2p-dev-wlan0:wifi-p2p:disconnected\n")
+    assert mod.parse_wifi_devices(out) == [
+        {"name": "wlan1", "state": "connected"},
+        {"name": "wlan0", "state": "disconnected"},
+    ]
+    assert mod.parse_hotspot_active("wlan1:home\n")
+    assert not mod.parse_hotspot_active("wlan1:home\n")[0]
+    assert mod.parse_hotspot_active(
+        f"{mod.HOTSPOT_PROFILE}:wlan0\nwlan1:home\n") == (True, "wlan0")
+
+
+def test_pick_hotspot_iface_prefers_free(monkeypatch):
+    monkeypatch.setattr(mod, "nmcli_available", lambda: True)
+    monkeypatch.setattr(mod, "wifi_ap_supported", lambda iface: True)
+    monkeypatch.setattr(mod, "wifi_devices", lambda: [
+        {"name": "wlan1", "state": "connected"},
+        {"name": "wlan0", "state": "disconnected"},
+    ])
+    assert mod.pick_hotspot_iface()[0] == "wlan0"
+    # If every interface is busy, no force -> error.
+    monkeypatch.setattr(mod, "wifi_devices", lambda: [
+        {"name": "wlan0", "state": "connected"}])
+    assert mod.pick_hotspot_iface()[0] is None
+    assert mod.pick_hotspot_iface(force=True)[0] == "wlan0"
+
+
+def test_hotspot_settings_roundtrip(monkeypatch, tmp_path):
+    monkeypatch.setattr(mod, "hotspot_config_path", lambda: tmp_path / "hotspot.json")
+    assert mod.load_hotspot_settings() == {}
+    assert mod.save_hotspot_settings({"ssid": "Net", "password": "password123"})
+    assert mod.load_hotspot_settings()["ssid"] == "Net"
+
+
+def test_hotspot_start_builds_shared_ap_command(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_nmcli(args, timeout=60, escalate=False, noninteractive=False):
+        calls.append(args)
+        if args[:2] == ["connection", "show"]:
+            return mod.Result(1, "")
+        return mod.Result(0, "ok")
+
+    monkeypatch.setattr(mod, "nmcli_available", lambda: True)
+    monkeypatch.setattr(mod, "_tool_exists", lambda name: True)
+    monkeypatch.setattr(mod, "wifi_devices",
+                        lambda: [{"name": "wlan0", "state": "disconnected"}])
+    monkeypatch.setattr(mod, "wifi_ap_supported", lambda iface: True)
+    monkeypatch.setattr(mod, "default_route_dev", lambda: "usb0")
+    monkeypatch.setattr(mod, "run_nmcli", fake_nmcli)
+    monkeypatch.setattr(mod, "hotspot_config_path", lambda: tmp_path / "hotspot.json")
+    lines = []
+    rc = mod.hotspot_start(iface=None, emit=lines.append)
+    assert rc == 0
+    add = [c for c in calls if c[:2] == ["connection", "add"]][0]
+    joined = " ".join(add)
+    assert "wlan0" in add
+    assert "wifi.ssid" in joined and "wifi-sec.psk" in joined
+    assert "ipv4.method shared" in joined
+    assert "connection.autoconnect no" in joined
+    saved = mod.load_hotspot_settings()
+    assert saved["ssid"].startswith("DJI4G-")
+    assert mod.valid_hotspot_password(saved["password"])
+    assert any("Hotspot started" in line for line in lines)
+
+
+def test_hotspot_start_refuses_busy_interface_without_force(monkeypatch):
+    monkeypatch.setattr(mod, "nmcli_available", lambda: True)
+    monkeypatch.setattr(mod, "_tool_exists", lambda name: True)
+    monkeypatch.setattr(mod, "wifi_devices",
+                        lambda: [{"name": "wlan0", "state": "connected"}])
+    monkeypatch.setattr(mod, "wifi_ap_supported", lambda iface: True)
+    lines = []
+    rc = mod.hotspot_start(iface="wlan0", emit=lines.append)
+    assert rc == 1
+    assert any("drop its current connection" in line for line in lines)
+
+
+def test_hotspot_stop_calls_nmcli_down(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mod, "nmcli_available", lambda: True)
+    monkeypatch.setattr(mod, "hotspot_state", lambda: (True, "wlan0"))
+    monkeypatch.setattr(mod, "run_nmcli",
+                        lambda args, **kw: (calls.append(args), mod.Result(0, "ok"))[1])
+    rc = mod.hotspot_stop(noninteractive=True, emit=lambda line: None)
+    assert rc == 0
+    assert calls == [["connection", "down", mod.HOTSPOT_PROFILE]]
+
+
+def test_hotspot_stop_when_off(monkeypatch):
+    monkeypatch.setattr(mod, "nmcli_available", lambda: True)
+    monkeypatch.setattr(mod, "hotspot_state", lambda: (False, None))
+    lines = []
+    assert mod.hotspot_stop(emit=lines.append) == 0
+    assert any("not active" in line for line in lines)
+
+
+def test_compact_screen_with_hotspot_row_is_53_columns():
+    screen = mod.render_compact_screen("internet", "Dongle: connected - usb0 1.2.3.4",
+                                       hotspot="off")
+    lines = screen.splitlines()
+    assert len(lines) == 13
+    for line in lines:
+        assert len(_ANSI.sub("", line)) == 53
+    assert "Hotspot" in screen

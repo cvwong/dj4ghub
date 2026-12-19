@@ -25,11 +25,14 @@ Licence: MIT.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import pwd
+import secrets
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import termios
@@ -38,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.6.0"
+__version__ = "2.7.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -642,6 +645,298 @@ def resolve_apn(explicit: str | None, ask: bool = False) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# Wi-Fi hotspot (share the 4G connection via NetworkManager shared mode)
+# --------------------------------------------------------------------------- #
+
+HOTSPOT_PROFILE = "dji4ghub-hotspot"
+HOTSPOT_ADDRESS = "10.42.0.1/24"
+
+
+def hotspot_config_path() -> Path:
+    return apn_config_path().parent / "hotspot.json"
+
+
+def load_hotspot_settings() -> dict:
+    try:
+        data = json.loads(hotspot_config_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_hotspot_settings(settings: dict) -> bool:
+    path = hotspot_config_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+        if is_root():
+            try:
+                account = pwd.getpwnam(real_user())
+            except KeyError:
+                account = None
+            if account is not None:
+                os.chown(path, account.pw_uid, account.pw_gid)
+                os.chown(path.parent, account.pw_uid, account.pw_gid)
+        return True
+    except OSError:
+        return False
+
+
+def valid_ssid(value: str) -> bool:
+    if not value or "\n" in value or "\r" in value:
+        return False
+    return len(value.encode("utf-8")) <= 32
+
+
+def valid_hotspot_password(value: str) -> bool:
+    return 8 <= len(value) <= 63 and all(32 <= ord(ch) < 127 for ch in value)
+
+
+def generate_hotspot_password(length: int = 12) -> str:
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+def default_hotspot_ssid() -> str:
+    host = re.sub(r"[^A-Za-z0-9_-]+", "-", socket.gethostname()).strip("-") or "device"
+    return ("DJI4G-" + host)[:32]
+
+
+def _tool_exists(name: str) -> bool:
+    if shutil.which(name):
+        return True
+    return any((Path(directory) / name).exists()
+               for directory in ("/usr/sbin", "/usr/bin", "/sbin", "/bin"))
+
+
+def nmcli_available() -> bool:
+    return _tool_exists("nmcli")
+
+
+def run_nmcli(args: list[str], timeout: float = 60, escalate: bool = False,
+              noninteractive: bool = False) -> Result:
+    """Run nmcli; if it is not authorised directly, retry through sudo."""
+    result = run(["nmcli"] + args, timeout=timeout)
+    if result.ok or not escalate or is_root():
+        return result
+    prefix = ["sudo", "-n"] if noninteractive else ["sudo"]
+    return run(prefix + ["nmcli"] + args, timeout=timeout)
+
+
+def parse_wifi_devices(output: str) -> list[dict]:
+    devices = []
+    for line in output.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        name, dtype, state = parts
+        if dtype == "wifi":
+            devices.append({"name": name, "state": state})
+    return devices
+
+
+def wifi_devices() -> list[dict]:
+    result = run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"], timeout=15)
+    return parse_wifi_devices(result.out)
+
+
+def wifi_ap_supported(iface: str) -> bool:
+    result = run(["nmcli", "-f", "WIFI-PROPERTIES.AP", "device", "show", iface], timeout=15)
+    match = re.search(r"WIFI-PROPERTIES\.AP:\s*(\S+)", result.out)
+    return bool(match and match.group(1).lower() == "yes")
+
+
+def pick_hotspot_iface(force: bool = False) -> tuple[str | None, str | None]:
+    """Choose an AP-capable Wi-Fi interface, preferring an unused one."""
+    if not nmcli_available():
+        return None, "NetworkManager (nmcli) is not installed."
+    devices = [d for d in wifi_devices() if wifi_ap_supported(d["name"])]
+    if not devices:
+        return None, "No AP-capable Wi-Fi interface found."
+    free = [d for d in devices if d["state"] == "disconnected"]
+    if free:
+        return free[0]["name"], None
+    if force:
+        return devices[0]["name"], None
+    summary = ", ".join(f"{d['name']} ({d['state']})" for d in devices)
+    return None, ("No free Wi-Fi interface: " + summary +
+                  ". Use --iface <name> --force to take it over (drops its current connection).")
+
+
+def iface_ipv4(iface: str) -> str | None:
+    result = run(["ip", "-4", "-o", "addr", "show", "dev", iface], timeout=5)
+    match = re.search(r"inet (\d+(?:\.\d+){3})", result.out)
+    return match.group(1) if match else None
+
+
+def parse_hotspot_active(output: str) -> tuple[bool, str | None]:
+    for line in output.splitlines():
+        parts = line.split(":")
+        if len(parts) >= 2 and parts[0] == HOTSPOT_PROFILE:
+            return True, parts[1]
+    return False, None
+
+
+def hotspot_state() -> tuple[bool, str | None]:
+    if not nmcli_available():
+        return False, None
+    result = run(["nmcli", "-t", "-f", "NAME,DEVICE", "connection", "show", "--active"],
+                 timeout=15)
+    return parse_hotspot_active(result.out)
+
+
+def default_route_dev() -> str | None:
+    result = run(["ip", "route", "show", "default"], timeout=5)
+    match = re.search(r"dev (\S+)", result.out)
+    return match.group(1) if match else None
+
+
+def hotspot_summary() -> str:
+    active, iface = hotspot_state()
+    if not active:
+        return "Hotspot: off"
+    ip = iface_ipv4(iface) if iface else None
+    return f"Hotspot: on ({iface} {ip or '?'})"
+
+
+def hotspot_short() -> str:
+    active, iface = hotspot_state()
+    return f"on ({iface})" if active else "off"
+
+
+def hotspot_start(ssid: str | None = None, password: str | None = None,
+                  iface: str | None = None, band: str | None = None,
+                  channel: int | None = None, force: bool = False,
+                  noninteractive: bool = False, emit=None) -> int:
+    emit = emit or (lambda line: print(line))
+    if not nmcli_available():
+        emit("ERROR: NetworkManager (nmcli) is not installed.")
+        return 1
+    if not _tool_exists("dnsmasq"):
+        emit("WARNING: dnsmasq not found; NetworkManager shared mode may fail "
+             "(install dnsmasq-base).")
+    settings = load_hotspot_settings()
+    ssid = (ssid or settings.get("ssid") or default_hotspot_ssid()).strip()
+    if not valid_ssid(ssid):
+        emit(f"ERROR: invalid SSID {ssid!r} (1-32 bytes, no newlines).")
+        return 2
+    password = password or settings.get("password") or generate_hotspot_password()
+    if not valid_hotspot_password(password):
+        emit("ERROR: Wi-Fi password must be 8-63 printable ASCII characters.")
+        return 2
+    if iface:
+        devices = {d["name"]: d for d in wifi_devices()}
+        device = devices.get(iface)
+        if device is None:
+            emit(f"ERROR: {iface} is not a Wi-Fi interface.")
+            return 1
+        if not wifi_ap_supported(iface):
+            emit(f"ERROR: {iface} does not support AP mode.")
+            return 1
+        if device["state"] != "disconnected" and not force:
+            emit(f"ERROR: {iface} is {device['state']}; switching it to a hotspot "
+                 "will drop its current connection. Pass --force to continue.")
+            return 1
+    else:
+        iface, error = pick_hotspot_iface(force=force)
+        if error:
+            emit("ERROR: " + error)
+            return 1
+    if band is not None and band not in ("bg", "a"):
+        emit("ERROR: --band must be bg or a.")
+        return 2
+    if channel is not None and not (1 <= channel <= 165):
+        emit("ERROR: invalid channel.")
+        return 2
+    uplink = default_route_dev()
+    if uplink and not uplink.startswith("usb"):
+        emit(f"WARNING: default route is via {uplink}, not the 4G dongle; "
+             f"hotspot clients will use {uplink} for internet.")
+    if run_nmcli(["connection", "show", HOTSPOT_PROFILE], timeout=15).ok:
+        run_nmcli(["connection", "down", HOTSPOT_PROFILE], timeout=30,
+                  escalate=True, noninteractive=noninteractive)
+        run_nmcli(["connection", "delete", HOTSPOT_PROFILE], timeout=30,
+                  escalate=True, noninteractive=noninteractive)
+    add = [
+        "connection", "add", "type", "wifi", "ifname", iface,
+        "con-name", HOTSPOT_PROFILE, "connection.autoconnect", "no",
+        "wifi.mode", "ap", "wifi.ssid", ssid,
+        "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", password,
+        "ipv4.method", "shared", "ipv4.addresses", HOTSPOT_ADDRESS,
+        "ipv6.method", "ignore",
+    ]
+    if band:
+        add += ["802-11-wireless.band", band]
+    if channel:
+        add += ["802-11-wireless.channel", str(channel)]
+    result = run_nmcli(add, timeout=60, escalate=True, noninteractive=noninteractive)
+    if not result.ok:
+        emit("ERROR: could not create hotspot profile: " + result.out.strip())
+        return 1
+    result = run_nmcli(["connection", "up", HOTSPOT_PROFILE], timeout=90,
+                       escalate=True, noninteractive=noninteractive)
+    if not result.ok:
+        emit("ERROR: could not start hotspot: " + result.out.strip())
+        return 1
+    save_hotspot_settings({"ssid": ssid, "password": password, "iface": iface,
+                           "band": band or "", "channel": str(channel or "")})
+    emit("Hotspot started.")
+    emit(f"  SSID: {ssid}")
+    emit(f"  Password: {password}")
+    emit(f"  Interface: {iface}")
+    emit(f"  Address: {HOTSPOT_ADDRESS} (clients get 10.42.0.x)")
+    uplink_note = "" if uplink and uplink.startswith("usb") else " (not the 4G dongle!)"
+    emit(f"  Uplink: {uplink or 'unknown'}{uplink_note}")
+    return 0
+
+
+def hotspot_stop(noninteractive: bool = False, emit=None) -> int:
+    emit = emit or (lambda line: print(line))
+    if not nmcli_available():
+        emit("ERROR: NetworkManager (nmcli) is not installed.")
+        return 1
+    active, iface = hotspot_state()
+    if not active:
+        emit("Hotspot is not active.")
+        return 0
+    result = run_nmcli(["connection", "down", HOTSPOT_PROFILE], timeout=60,
+                       escalate=True, noninteractive=noninteractive)
+    if not result.ok:
+        emit("ERROR: could not stop hotspot: " + result.out.strip())
+        return 1
+    emit(f"Hotspot stopped ({iface or 'unknown interface'}).")
+    return 0
+
+
+def hotspot_status_command() -> int:
+    active, iface = hotspot_state()
+    settings = load_hotspot_settings()
+    print("Hotspot: " + ("active" if active else "off"))
+    if settings.get("ssid"):
+        print(f"  SSID: {settings['ssid']}")
+    if settings.get("password"):
+        print(f"  Password: {settings['password']}")
+    if active:
+        print(f"  Interface: {iface}")
+        ip = iface_ipv4(iface) if iface else None
+        print(f"  Address: {ip or '?'}")
+    print(f"  Default route: {default_route_dev() or 'none'}")
+    print(f"  {dongle_summary()}")
+    return 0
+
+
+def hotspot_command(args) -> int:
+    noninteractive = not sys.stdin.isatty()
+    if args.action == "start":
+        return hotspot_start(ssid=args.ssid, password=args.password, iface=args.iface,
+                             band=args.band, channel=args.channel, force=args.force,
+                             noninteractive=noninteractive)
+    if args.action == "stop":
+        return hotspot_stop(noninteractive=noninteractive)
+    return hotspot_status_command()
+
+
+# --------------------------------------------------------------------------- #
 # File renderers (pure functions, unit-tested)
 # --------------------------------------------------------------------------- #
 
@@ -722,8 +1017,10 @@ def render_cli_wrapper() -> str:
 # Installer
 # --------------------------------------------------------------------------- #
 
-APT_PACKAGES_GUI = ("python3-tk", "curl", "socat", "network-manager", "usbutils")
-APT_PACKAGES_MENU = ("curl", "socat", "network-manager", "usbutils")
+APT_PACKAGES_GUI = ("python3-tk", "curl", "socat", "network-manager", "usbutils",
+                    "dnsmasq-base", "nftables")
+APT_PACKAGES_MENU = ("curl", "socat", "network-manager", "usbutils",
+                     "dnsmasq-base", "nftables")
 
 
 class Installer:
@@ -1132,8 +1429,9 @@ def _card_row(plain: str, coloured: str | None = None) -> str:
     return f"{_C_BLUE}\u2551{_C_RESET}{content}{pad}{_C_BLUE}\u2551{_C_RESET}"
 
 
-def render_compact_screen(apn: str, summary: str) -> str:
-    """Return the 53-column, 12-line Cardputer menu (no trailing newline)."""
+def render_compact_screen(apn: str, summary: str,
+                          hotspot: str | None = None) -> str:
+    """Return the 53-column Cardputer menu (no trailing newline)."""
     inner = CARD_INNER
     hline = "\u2550" * inner
     title = "DJI 4G DONGLE"
@@ -1166,6 +1464,16 @@ def render_compact_screen(apn: str, summary: str) -> str:
         plain = left_plain + lpad + right_plain + rpad
         coloured = (f" {_C_YELLOW}{ln}{_C_RESET} {_C_WHITE}{ll}{_C_RESET}" + lpad
                     + f" {_C_YELLOW}{rn}{_C_RESET} {_C_WHITE}{rl}{_C_RESET}" + rpad)
+        lines.append(_card_row(plain, coloured))
+    if hotspot is not None:
+        left_plain = " h Hotspot"
+        right_plain = " " + hotspot
+        lpad = " " * (colw - len(left_plain))
+        right_plain = right_plain[:max(0, inner - colw)]
+        rpad = " " * max(0, inner - colw - len(right_plain))
+        plain = left_plain + lpad + right_plain + rpad
+        coloured = (f" {_C_YELLOW}h{_C_RESET} {_C_WHITE}Hotspot{_C_RESET}" + lpad
+                    + f" {_C_DIM}{hotspot[:max(0, inner - colw - 1)]}{_C_RESET}" + rpad)
         lines.append(_card_row(plain, coloured))
     hint = "  press a key to select"
     lines += [
@@ -1222,7 +1530,9 @@ def compact_menu(apn: str | None = None) -> int:
     current = apn or load_saved_apn() or DEFAULT_APN
     out = sys.stdout
     while True:
-        out.write("\033[2J\033[H" + render_compact_screen(current, dongle_summary()) + "\n")
+        out.write("\033[2J\033[H"
+                  + render_compact_screen(current, dongle_summary(), hotspot_short())
+                  + "\n")
         out.flush()
         key = read_key()
         if key in ("9", "q", "Q", "\x03", ""):
@@ -1259,6 +1569,16 @@ def compact_menu(apn: str | None = None) -> int:
             result = run_dji4g(["sms", "send", number, message])
             out.write((result.out.strip() or "(no output)") + "\n")
             out.flush()
+            wait_key()
+        elif key in ("h", "H"):
+            out.write("\033[2J\033[H")
+            out.flush()
+            active, _ = hotspot_state()
+            emit = lambda line: (out.write(line + "\n"), out.flush())
+            if active:
+                hotspot_stop(emit=emit, noninteractive=not sys.stdin.isatty())
+            else:
+                hotspot_start(emit=emit, noninteractive=not sys.stdin.isatty())
             wait_key()
         elif key == "8":
             out.write("\033[2J\033[H")
@@ -1338,6 +1658,7 @@ def menu_loop(apn: str | None = None) -> int:
         print(" 6) Send SMS")
         print(" 7) Run Diagnostic Test")
         print(f" 8) Set APN ({current}) & Reboot Module")
+        print(" h) Hotspot (start/stop)")
         print(" 9) Exit")
         print("=========================================")
 
@@ -1392,6 +1713,13 @@ def menu_loop(apn: str | None = None) -> int:
             if not save_apn(current):
                 print("  (Could not save the APN; it applies for this session only.)")
             apply_apn(current)
+            _pause()
+        elif choice in ("h", "H"):
+            active, _ = hotspot_state()
+            if active:
+                hotspot_stop()
+            else:
+                hotspot_start(noninteractive=not sys.stdin.isatty())
             _pause()
         elif choice == "9":
             print("Exiting. Goodbye!")
@@ -1495,6 +1823,10 @@ def run_gui(apn: str | None = None) -> int:
             ttk.Button(root, text="First-Time ECM Setup",
                        command=self.on_ecm_setup, width=30).pack(pady=(8, 4))
 
+            self.hotspot_btn = ttk.Button(root, text="Hotspot: off",
+                                          command=self.on_hotspot, width=30)
+            self.hotspot_btn.pack(pady=(0, 4))
+
             self.log_area = scrolledtext.ScrolledText(
                 root, wrap=tk.WORD, width=72, height=16,
                 font=("Courier", 9), state="normal")
@@ -1513,6 +1845,8 @@ def run_gui(apn: str | None = None) -> int:
             self.root.after(0, self._append_log, text)
 
         def _refresh_state(self) -> None:
+            active, _ = hotspot_state()
+            self.hotspot_btn.config(text="Hotspot: on" if active else "Hotspot: off")
             summary = dongle_summary()
             if summary != self._last_state:
                 self._last_state = summary
@@ -1577,6 +1911,18 @@ def run_gui(apn: str | None = None) -> int:
                     "Could not set the APN.\n\n"
                     "Check that the dongle is connected:\n  sudo dji4g status",
                     parent=self.root))
+
+        # -- hotspot --------------------------------------------------- #
+
+        def on_hotspot(self):
+            self._run_in_thread(self._run_hotspot)
+
+        def _run_hotspot(self):
+            active, _ = hotspot_state()
+            if active:
+                hotspot_stop(emit=self._log_main, noninteractive=True)
+            else:
+                hotspot_start(emit=self._log_main, noninteractive=True)
 
         # -- ECM setup ------------------------------------------------- #
 
@@ -1691,6 +2037,17 @@ def build_parser() -> argparse.ArgumentParser:
                          help="push the APN to the modem and reboot it")
     apn_cmd.add_argument("--detect", action="store_true",
                          help="read the SIM and suggest an APN")
+
+    hotspot = sub.add_parser("hotspot",
+                             help="share the 4G connection over Wi-Fi (NetworkManager hotspot)")
+    hotspot.add_argument("action", choices=("start", "stop", "status"))
+    hotspot.add_argument("--iface", help="Wi-Fi interface (default: auto-pick a free AP-capable one)")
+    hotspot.add_argument("--ssid", help="hotspot SSID (default: DJI4G-<hostname>)")
+    hotspot.add_argument("--password", help="WPA2 password (8-63 chars; generated if absent)")
+    hotspot.add_argument("--band", choices=("bg", "a"))
+    hotspot.add_argument("--channel", type=int)
+    hotspot.add_argument("--force", action="store_true",
+                         help="use an interface that is currently connected (drops that connection)")
 
     ecm_cmd = sub.add_parser("ecm", help="switch the dongle into ECM mode (first-time setup)")
     ecm_cmd.add_argument("--usbid", action="store_true",
@@ -1807,6 +2164,8 @@ def main(argv: list[str] | None = None) -> int:
         return compact_menu(apn)
     if command == "apn":
         return cmd_apn(args)
+    if command == "hotspot":
+        return hotspot_command(args)
     if command == "ecm":
         return 0 if ecm_setup(set_usbid=args.usbid).ok else 1
     parser.print_help()

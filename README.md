@@ -14,6 +14,7 @@ dji4ghub.py
 ├── menu      run the text menu
 ├── compact   single-key menu for the Cardputer Zero launcher (53x14 console)
 ├── apn       show / set / detect the APN
+├── hotspot   share the 4G connection over Wi-Fi (NetworkManager shared mode)
 └── ecm       switch the dongle into ECM mode (first-time setup)
 ```
 
@@ -33,6 +34,7 @@ dji4ghub.py
 - 🔧 **Editable APN** — the GUI has an APN box; the CLI menu asks on first run. Both read and write the same saved value
 - 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet *(CLI only)*
 - 🟢 **Connection indicator** — the GUI and menu show whether the dongle is detected and whether its `usb0` interface has an IP; the GUI logs state changes
+- 📶 **Wi-Fi hotspot** — share the 4G connection over Wi-Fi (WPA2), auto-picking a free AP-capable interface; start/stop from CLI, text menu, compact menu or GUI
 
 ---
 
@@ -65,6 +67,7 @@ Front-ends are selected by subcommand or by target, not by separate copies of th
   - DJI 4G Dongle (1st generation) — internally a **Quectel EG25-G** module
   - A working **USB host port** (on the Cardputer Zero, use the **USB-A** port with the Host/Slave switch set to **Host**)
   - A **physical nano-SIM card** (eSIM is *not* supported on the 1st-gen dongle)
+- **Networking:** NetworkManager (the installer adds it); for the hotspot, an AP-capable Wi-Fi adapter plus `dnsmasq-base` and `nftables` (also added by the installer)
 - **Backend tool:** [`dji4g`](https://github.com/flxxyz/dji-4g-modem) — the installer adds it, or install it yourself:
 
 ```bash
@@ -103,7 +106,7 @@ sudo python3 install.py install --target cardputer-zero
 
 Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
 
-**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
+**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, h Hotspot, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
 
 Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
 
@@ -120,6 +123,7 @@ Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, be
  6) Send SMS
  7) Run Diagnostic Test
  8) Set APN (diginet) & Reboot Module
+ h) Hotspot (start/stop)
  9) Exit
 =========================================
 ```
@@ -174,6 +178,25 @@ The correct APN depends on your carrier and plan:
 
 > ⚠️ APNs vary by plan and carriers change them — if a value above doesn't connect, check your carrier's current settings. This project targets CelcomDigi first; the other rows are convenience examples.
 
+### Wi-Fi Hotspot
+
+dj4ghub can share the 4G connection over Wi-Fi using NetworkManager's **shared mode** (DHCP + NAT). It picks a free, AP-capable Wi-Fi interface so it does not take down the link you are managing the device over; if every AP-capable interface is busy it refuses to switch unless you pass `--force`.
+
+```bash
+sudo dji4ghub hotspot start                # auto-pick a free AP-capable Wi-Fi interface
+sudo dji4ghub hotspot start --iface wlan0 --ssid DJI4G --password 'secret123'
+dji4ghub hotspot status
+sudo dji4ghub hotspot stop
+```
+
+- The SSID defaults to `DJI4G-<hostname>`; the WPA2 password is generated and saved to `~/.config/dji4g-hub/hotspot.json` (shown by `hotspot start`/`hotspot status`), and reused on the next start. `--ssid`/`--password` override and update it.
+- Clients get addresses from `10.42.0.0/24` (gateway `10.42.0.1`) and are NATed out through the current default route — normally `usb0` (4G). The command warns if the default route is not the dongle.
+- Also available as **`h) Hotspot`** in the text menu, the **`h`** key in the Cardputer compact menu, and the **Hotspot: on/off** button in the GUI.
+- Requires NetworkManager with `dnsmasq-base` and `nftables` (the installer installs them) and an AP-capable Wi-Fi adapter; check with `nmcli -f WIFI-PROPERTIES.AP device show wlan0`.
+- **Single Wi-Fi adapter:** if the only AP-capable interface is also your current network link, starting the hotspot switches it to AP mode and drops that connection. Use a second interface, manage over the hotspot itself, or pass `--iface <name> --force`.
+- `wlan0` on the Cardputer Zero is 2.4 GHz only; 5 GHz needs the USB adapter (`wlan1`). Use `--band bg|a` and `--channel N` to force a band/channel.
+- The GUI button calls NetworkManager as the logged-in desktop user; on a local desktop session polkit authorises it directly. From a terminal over SSH run the command with `sudo`.
+
 ### Supported LTE Bands
 
 The Quectel EG25-G supports all bands used by CelcomDigi, Maxis, and U Mobile in Malaysia, including **B1, B3, B7, B8, B28**. The hardware is fully compatible — only the APN needs to be set.
@@ -205,6 +228,9 @@ The Quectel EG25-G supports all bands used by CelcomDigi, Maxis, and U Mobile in
 | Status/Info/Signal slow or inconsistent in the GUI | dji4g's AT helper loses responses / scans slow ports first | Re-run the installer; it patches dji4g (`find_at_port` order + single-fd helper). Check with `grep DJI4GHUB_AT /usr/local/bin/dji4g` |
 | SMS says "failed" but the message does arrive | dji4g opened/closed the port around `AT+CMGS`, losing the reply | Re-run the installer to apply the SMS helper patch; check `grep DJI4GHUB_SMS /usr/local/bin/dji4g` |
 | No `/dev/ttyUSB*` after boot, so APN detection/ECM fail | dji4g only registers `2ca3:4006` with the option driver during `connect` | Re-run the installer (it installs the udev rule) or `sudo dji4g connect` once; the rule is `/etc/udev/rules.d/99-dji4g-hub.rules` |
+| Hotspot: "No free Wi-Fi interface" | Every AP-capable Wi-Fi interface is connected | Pass `--iface <name> --force` (drops that connection) or free one; the installer's text menu/GUI use the auto choice |
+| Hotspot: not authorised | NetworkManager needs privilege | Run the command with `sudo`, or use a local desktop session (the GUI uses polkit) |
+| Hotspot has no internet | Default route is not the 4G dongle, or the dongle is offline | `dji4ghub hotspot status` shows the default route and dongle state; run `dji4ghub connect --route` |
 | GUI: "Cannot open a display" | No graphical session | Use the text menu: `dji4ghub menu` |
 | GUI buttons do nothing | No NOPASSWD rule, so `sudo -n` fails | Re-run `sudo dji4ghub install` (it installs the rule), or run the menu, which prompts for a password |
 | `sudo` asks for a password each time | No NOPASSWD rule (the installer adds one for the GUI; the menu prompts) | Configure `sudoers` or run the menu with `sudo` once |

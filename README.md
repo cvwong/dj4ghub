@@ -195,7 +195,7 @@ sudo dji4ghub hotspot stop
 - Requires NetworkManager with `dnsmasq-base` and `nftables` (the installer installs them) and an AP-capable Wi-Fi adapter; check with `nmcli -f WIFI-PROPERTIES.AP device show wlan0`.
 - **Single Wi-Fi adapter:** if the only AP-capable interface is also your current network link, starting the hotspot switches it to AP mode and drops that connection. Use a second interface, manage over the hotspot itself, or pass `--iface <name> --force`.
 - `wlan0` on the Cardputer Zero is 2.4 GHz only; 5 GHz needs the USB adapter (`wlan1`). Use `--band bg|a` and `--channel N` to force a band/channel.
-- The GUI button calls NetworkManager as the logged-in desktop user; on a local desktop session polkit authorises it directly. From a terminal over SSH run the command with `sudo`.
+- The GUI's hotspot button runs the scoped sudo-allowed `dji4ghub hotspot start/stop` helper installed by the installer (the same sudoers file also allows `dji4g`). From a terminal over SSH, if NetworkManager refuses deactivation, run the command with `sudo`.
 
 ### Supported LTE Bands
 

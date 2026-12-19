@@ -840,6 +840,7 @@ def test_hotspot_start_builds_shared_ap_command(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "default_route_dev", lambda: "usb0")
     monkeypatch.setattr(mod, "run_nmcli", fake_nmcli)
     monkeypatch.setattr(mod, "hotspot_config_path", lambda: tmp_path / "hotspot.json")
+    monkeypatch.setattr(mod, "_wait_hotspot_state", lambda want, timeout=3.0: True)
     lines = []
     rc = mod.hotspot_start(iface=None, emit=lines.append)
     assert rc == 0
@@ -871,6 +872,7 @@ def test_hotspot_stop_calls_nmcli_down(monkeypatch):
     calls = []
     monkeypatch.setattr(mod, "nmcli_available", lambda: True)
     monkeypatch.setattr(mod, "hotspot_state", lambda: (True, "wlan0"))
+    monkeypatch.setattr(mod, "_wait_hotspot_state", lambda want, timeout=3.0: True)
     monkeypatch.setattr(mod, "run_nmcli",
                         lambda args, **kw: (calls.append(args), mod.Result(0, "ok"))[1])
     rc = mod.hotspot_stop(noninteractive=True, emit=lambda line: None)
@@ -894,3 +896,46 @@ def test_compact_screen_with_hotspot_row_is_53_columns():
     for line in lines:
         assert len(_ANSI.sub("", line)) == 53
     assert "Hotspot" in screen
+
+
+# --------------------------------------------------------------------------- #
+# Hotspot privilege handling
+# --------------------------------------------------------------------------- #
+
+
+def test_run_nmcli_treats_exit_zero_not_authorized_as_failure(monkeypatch):
+    calls = []
+
+    def fake_run(cmd, timeout=60, **kw):
+        calls.append(cmd)
+        if len(calls) == 1:
+            return mod.Result(0, "Connection 'x' deactivation failed: "
+                                 "Not authorized to deactivate connections")
+        return mod.Result(0, "Connection 'x' successfully deactivated")
+
+    monkeypatch.setattr(mod, "run", fake_run)
+    monkeypatch.setattr(mod, "is_root", lambda: False)
+    result = mod.run_nmcli(["connection", "down", "x"], escalate=True,
+                           noninteractive=True)
+    assert result.ok
+    assert calls[1][:3] == ["sudo", "-n", "nmcli"]
+
+
+def test_hotspot_stop_reports_still_active(monkeypatch):
+    lines = []
+    monkeypatch.setattr(mod, "nmcli_available", lambda: True)
+    monkeypatch.setattr(mod, "hotspot_state", lambda: (True, "wlan0"))
+    monkeypatch.setattr(mod, "_wait_hotspot_state", lambda want, timeout=3.0: False)
+    monkeypatch.setattr(mod, "run_nmcli", lambda args, **kw: mod.Result(0, "ok"))
+    rc = mod.hotspot_stop(noninteractive=True, emit=lines.append)
+    assert rc == 1
+    assert any("could not stop hotspot" in line for line in lines)
+
+
+def test_render_sudoers_allows_only_hotspot_start_stop():
+    text = mod.render_sudoers("cvwong")
+    assert "/usr/local/bin/dji4ghub hotspot start" in text
+    assert "/usr/local/bin/dji4ghub hotspot stop" in text
+    assert "NOPASSWD: ALL" not in text
+    for forbidden in ("nmcli", "hotspot --force", "dji4ghub install"):
+        assert forbidden not in text

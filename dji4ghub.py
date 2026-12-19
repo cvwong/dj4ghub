@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.7.1"
+__version__ = "2.7.2"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -713,14 +713,30 @@ def nmcli_available() -> bool:
     return _tool_exists("nmcli")
 
 
+def _nmcli_failed(result: Result) -> bool:
+    """nmcli can exit 0 while printing an authorization/activation error."""
+    if not result.ok:
+        return True
+    low = result.out.lower()
+    return (low.lstrip().startswith("error")
+            or "not authorized" in low
+            or "insufficient privileges" in low)
+
+
 def run_nmcli(args: list[str], timeout: float = 60, escalate: bool = False,
               noninteractive: bool = False) -> Result:
-    """Run nmcli; if it is not authorised directly, retry through sudo."""
+    """Run nmcli; if it is not authorised directly, retry through sudo.
+
+    Returns a non-zero Result when nmcli exits 0 but reports an error such as
+    "not authorized", so callers do not treat a silent failure as success.
+    """
     result = run(["nmcli"] + args, timeout=timeout)
-    if result.ok or not escalate or is_root():
-        return result
-    prefix = ["sudo", "-n"] if noninteractive else ["sudo"]
-    return run(prefix + ["nmcli"] + args, timeout=timeout)
+    if _nmcli_failed(result) and escalate and not is_root():
+        prefix = ["sudo", "-n"] if noninteractive else ["sudo"]
+        result = run(prefix + ["nmcli"] + args, timeout=timeout)
+    if _nmcli_failed(result):
+        return Result(1, result.out)
+    return result
 
 
 def parse_wifi_devices(output: str) -> list[dict]:
@@ -797,6 +813,16 @@ def hotspot_summary() -> str:
         return "Hotspot: off"
     ip = iface_ipv4(iface) if iface else None
     return f"Hotspot: on ({iface} {ip or '?'})"
+
+
+def _wait_hotspot_state(want_active: bool, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        if hotspot_state()[0] == want_active:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
 
 
 def hotspot_short() -> str:
@@ -878,6 +904,9 @@ def hotspot_start(ssid: str | None = None, password: str | None = None,
     if not result.ok:
         emit("ERROR: could not start hotspot: " + result.out.strip())
         return 1
+    if not _wait_hotspot_state(True):
+        emit("ERROR: NetworkManager did not activate the hotspot.")
+        return 1
     save_hotspot_settings({"ssid": ssid, "password": password, "iface": iface,
                            "band": band or "", "channel": str(channel or "")})
     emit("Hotspot started.")
@@ -901,8 +930,11 @@ def hotspot_stop(noninteractive: bool = False, emit=None) -> int:
         return 0
     result = run_nmcli(["connection", "down", HOTSPOT_PROFILE], timeout=60,
                        escalate=True, noninteractive=noninteractive)
+    if result.ok and not _wait_hotspot_state(False):
+        result = Result(1, result.out or "hotspot is still active")
     if not result.ok:
         emit("ERROR: could not stop hotspot: " + result.out.strip())
+        emit("Hint: NetworkManager may require root, e.g. sudo dji4ghub hotspot stop.")
         return 1
     emit(f"Hotspot stopped ({iface or 'unknown interface'}).")
     return 0
@@ -942,10 +974,13 @@ def hotspot_command(args) -> int:
 
 
 def render_sudoers(user: str) -> str:
-    """A NOPASSWD rule scoped to the dji4g binary only."""
+    """NOPASSWD rules scoped to dji4g and the hotspot start/stop commands."""
     return (
         f"# Allow {user} to run dji4g without a password so the GUI works smoothly\n"
         f"{user} ALL=(ALL) NOPASSWD: /usr/local/bin/dji4g, /usr/bin/dji4g\n"
+        f"# Allow the GUI hotspot button to start/stop the NetworkManager hotspot\n"
+        f"{user} ALL=(ALL) NOPASSWD: /usr/local/bin/dji4ghub hotspot start, "
+        f"/usr/local/bin/dji4ghub hotspot stop\n"
     )
 
 
@@ -1920,6 +1955,15 @@ def run_gui(apn: str | None = None) -> int:
 
         def _run_hotspot(self):
             active, _ = hotspot_state()
+            action = "stop" if active else "start"
+            helper = "/usr/local/bin/dji4ghub"
+            if os.path.exists(helper):
+                result = run(["sudo", "-n", helper, "hotspot", action], timeout=120)
+                if result.ok:
+                    self._log_main(result.out.strip() or f"Hotspot {action}.")
+                    return
+            # Fallback: do it in-process (works as root or in an authorised
+            # local desktop session).
             if active:
                 hotspot_stop(emit=self._log_main, noninteractive=True)
             else:

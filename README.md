@@ -193,7 +193,7 @@ sudo dji4ghub hotspot stop
 - Clients get addresses from `10.42.0.0/24` (gateway `10.42.0.1`) and are NATed out through the current default route — normally `usb0` (4G). The command warns if the default route is not the dongle.
 - Also available as **`h) Hotspot`** in the text menu, the **`h`** key in the Cardputer compact menu, and the **Hotspot: on/off** button in the GUI.
 - Requires NetworkManager with `dnsmasq-base` and `nftables` (the installer installs them) and an AP-capable Wi-Fi adapter; check with `nmcli -f WIFI-PROPERTIES.AP device show wlan0`.
-- **Single Wi-Fi adapter:** if the only AP-capable interface is also your current network link, starting the hotspot switches it to AP mode and drops that connection. Use a second interface, manage over the hotspot itself, or pass `--iface <name> --force`.
+- **Single Wi-Fi adapter:** if the only AP-capable interface is also your current network link, starting the hotspot switches it to AP mode and drops that connection. Use a second interface, manage over the hotspot itself, or pass `--iface <name> --force`. The GUI offers a confirmation dialog for taking over the busy interface; CLI and menus need `--force`.
 - `wlan0` on the Cardputer Zero is 2.4 GHz only; 5 GHz needs the USB adapter (`wlan1`). Use `--band bg|a` and `--channel N` to force a band/channel.
 - The GUI's hotspot button runs the scoped sudo-allowed `dji4ghub hotspot start/stop` helper installed by the installer (the same sudoers file also allows `dji4g`). From a terminal over SSH, if NetworkManager refuses deactivation, run the command with `sudo`.
 

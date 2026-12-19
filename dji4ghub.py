@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.7.2"
+__version__ = "2.7.3"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -980,7 +980,8 @@ def render_sudoers(user: str) -> str:
         f"{user} ALL=(ALL) NOPASSWD: /usr/local/bin/dji4g, /usr/bin/dji4g\n"
         f"# Allow the GUI hotspot button to start/stop the NetworkManager hotspot\n"
         f"{user} ALL=(ALL) NOPASSWD: /usr/local/bin/dji4ghub hotspot start, "
-        f"/usr/local/bin/dji4ghub hotspot stop\n"
+        f"/usr/local/bin/dji4ghub hotspot stop, "
+        f"/usr/local/bin/dji4ghub hotspot start --force\n"
     )
 
 
@@ -1370,7 +1371,8 @@ class Installer:
         print()
         if self.with_gui:
             print("  Note: the passwordless sudo rule applies ONLY to the dji4g")
-            print("        command; it does not expand privileges for anything else.")
+            print("        command and the dji4ghub hotspot start/stop commands;")
+            print("        it does not expand privileges for anything else.")
             print()
         if self.apply_apn_now:
             info("The module was rebooted to apply the APN.")
@@ -1962,12 +1964,35 @@ def run_gui(apn: str | None = None) -> int:
                 if result.ok:
                     self._log_main(result.out.strip() or f"Hotspot {action}.")
                     return
+                if action == "start" and "No free Wi-Fi interface" in result.out:
+                    self.root.after(0, self._ask_force_hotspot)
+                    return
             # Fallback: do it in-process (works as root or in an authorised
             # local desktop session).
             if active:
                 hotspot_stop(emit=self._log_main, noninteractive=True)
             else:
                 hotspot_start(emit=self._log_main, noninteractive=True)
+
+        def _ask_force_hotspot(self):
+            if not messagebox.askyesno(
+                    "Hotspot",
+                    "No free Wi-Fi interface. Starting the hotspot on the "
+                    "currently connected Wi-Fi interface will drop that "
+                    "connection.\n\nContinue?",
+                    icon="warning", parent=self.root):
+                return
+            self._run_in_thread(self._run_force_hotspot)
+
+        def _run_force_hotspot(self):
+            helper = "/usr/local/bin/dji4ghub"
+            result = run(["sudo", "-n", helper, "hotspot", "start", "--force"],
+                         timeout=120)
+            if result.ok:
+                self._log_main(result.out.strip() or "Hotspot started.")
+            else:
+                self._log_main("ERROR: " + (result.out.strip()
+                                            or "could not start hotspot"))
 
         # -- ECM setup ------------------------------------------------- #
 

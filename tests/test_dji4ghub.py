@@ -939,3 +939,8 @@ def test_render_sudoers_allows_only_hotspot_start_stop():
     assert "NOPASSWD: ALL" not in text
     for forbidden in ("nmcli", "hotspot --force", "dji4ghub install"):
         assert forbidden not in text
+
+
+def test_render_sudoers_allows_forced_hotspot_start():
+    text = mod.render_sudoers("cvwong")
+    assert "/usr/local/bin/dji4ghub hotspot start --force" in text

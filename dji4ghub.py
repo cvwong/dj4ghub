@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.9.0"
+__version__ = "2.9.1"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -413,6 +413,20 @@ def _sms_response_lines(response: str) -> list[str]:
     return lines
 
 
+def _maybe_decode_sms_body(body: str) -> str:
+    """Decode the UCS-2 hex some modules return in text mode (e.g. Chinese)."""
+    compact = "".join(body.split())
+    if len(compact) >= 8 and len(compact) % 4 == 0:
+        try:
+            text = bytes.fromhex(compact).decode("utf-16-be")
+        except (ValueError, UnicodeDecodeError):
+            return body
+        if (text and any(ord(ch) > 127 for ch in text)
+                and all(ch.isprintable() or ch in "\r\n\t" for ch in text)):
+            return text
+    return body
+
+
 def parse_cmgl(response: str) -> list[SmsMessage]:
     """Parse the text-mode reply to AT+CMGL (one or more messages)."""
     messages: list[SmsMessage] = []
@@ -422,7 +436,7 @@ def parse_cmgl(response: str) -> list[SmsMessage]:
     for line in _sms_response_lines(response):
         if line.startswith("+CMGL:"):
             if current is not None:
-                current.body = "\n".join(body).strip()
+                current.body = _maybe_decode_sms_body("\n".join(body).strip())
                 messages.append(current)
             fields = _split_at_fields(line[len("+CMGL:"):].strip())
             try:
@@ -441,7 +455,7 @@ def parse_cmgl(response: str) -> list[SmsMessage]:
         elif current is not None:
             body.append(line)
     if current is not None:
-        current.body = "\n".join(body).strip()
+        current.body = _maybe_decode_sms_body("\n".join(body).strip())
         messages.append(current)
     return messages
 
@@ -464,7 +478,7 @@ def parse_cmgr(response: str, index: int | None = None) -> SmsMessage | None:
             body.append(line)
     if current is None:
         return None
-    current.body = "\n".join(body).strip()
+    current.body = _maybe_decode_sms_body("\n".join(body).strip())
     return current
 
 
@@ -503,19 +517,42 @@ def _sms_terminal(response: str) -> str | None:
     return None
 
 
+def _read_at_cmd(fd: int, command: str, timeout: float = 3.0) -> str:
+    os.write(fd, (command + "\r").encode("utf-8", "replace"))
+    return _read_until(fd, timeout, (b"OK", b"ERROR"))
+
+
+def _parse_cpms(response: str) -> list[str]:
+    for line in response.replace("\r", "").split("\n"):
+        if line.startswith("+CPMS:"):
+            return _split_at_fields(line[len("+CPMS:"):].strip())
+    return []
+
+
 def sms_at_read(command: str, timeout: float = 10.0) -> tuple[bool, str, str]:
-    """Read received SMS directly on the AT port (text mode)."""
+    """Read received SMS directly on the AT port (text mode).
+
+    Received messages live in the CPMS <mem3> storage (often ME), while the
+    default read storage (<mem1>) may be a full/unreadable SIM store.  Switch
+    <mem1> to <mem3> for the command and restore the previous value afterwards.
+    """
     port = find_at_port()
     if not port:
         return False, "", "No AT port found (is the dongle connected?)"
     fd = _open_at_port(port)
     if fd is None:
         return False, "", f"Could not open {port} (check the dialout group)"
+    original_mem: str | None = None
     try:
-        os.write(fd, b"AT+CMGF=1\r")
-        setup = _read_until(fd, 3.0, (b"OK", b"ERROR"))
+        setup = _read_at_cmd(fd, "AT+CMGF=1", 3.0)
         if "OK" not in setup:
             return False, setup, "Could not put the modem in SMS text mode"
+        fields = _parse_cpms(_read_at_cmd(fd, "AT+CPMS?", 3.0))
+        if len(fields) >= 9:
+            current_mem, incoming_mem = fields[0], fields[6]
+            if incoming_mem and incoming_mem != current_mem:
+                _read_at_cmd(fd, f'AT+CPMS="{incoming_mem}"', 3.0)
+                original_mem = current_mem
         os.write(fd, (command + "\r").encode("utf-8", "replace"))
         response = _collect_at_quiet(fd, timeout=timeout, quiet=0.8)
         terminal = _sms_terminal(response)
@@ -525,6 +562,11 @@ def sms_at_read(command: str, timeout: float = 10.0) -> tuple[bool, str, str]:
             return False, response, "No complete response from the modem"
         return True, response, ""
     finally:
+        if original_mem:
+            try:
+                _read_at_cmd(fd, f'AT+CPMS="{original_mem}"', 2.0)
+            except OSError:
+                pass
         try:
             os.close(fd)
         except OSError:

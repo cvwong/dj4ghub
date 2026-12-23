@@ -213,8 +213,11 @@ dji4ghub sms read 1           # read message at index 1
 ```
 
 - Text menu: **`i) SMS Inbox`**; Cardputer compact menu: **`i`**; GUI: **SMS Inbox** button (message list, body view, Refresh).
-- The inbox lists messages stored on the module/SIM, then reads the selected one with `AT+CMGR` (which marks it read). Delete old messages with AT (`AT+CMGD=<index>`) to free storage.
+- The inbox lists messages stored on the module/SIM; the CLI/menu `sms read INDEX` loads one with `AT+CMGR` (which marks it read). Delete old messages with AT (`AT+CMGD=<index>`) to free storage.
+- The reader uses the module's receive storage (the third `AT+CPMS` memory, typically `ME`) and restores the previous selection afterwards. This matters when the default read store (e.g. the SIM `SR` store) is full or unreadable and returns `+CMS ERROR: 350`: messages in `ME` can still be listed and read.
+- Bodies returned as UCS-2 hex (common for Chinese carrier messages) are decoded automatically into text.
 - The reader collects the response until the line goes quiet instead of stopping at the first `OK`, so message bodies containing `OK` or `ERROR` don't truncate the output.
+- If SMS storage is full, new incoming messages may be rejected until old messages are deleted. On the test dongle both the SIM store (20/20) and `ME` (23/23) were full; the existing messages were readable but there was no free slot for a new one.
 - If it reports it can't open the AT port, add your user to `dialout` (and log in again).
 
 ### Supported LTE Bands

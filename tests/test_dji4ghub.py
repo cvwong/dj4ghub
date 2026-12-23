@@ -1013,6 +1013,27 @@ _CMGR_REPLY = (
 )
 
 
+def test_maybe_decode_sms_body():
+    assert mod._maybe_decode_sms_body("4F60597D") == "你好"
+    assert mod._maybe_decode_sms_body("plain text") == "plain text"
+    assert mod._maybe_decode_sms_body("4142") == "4142"
+
+
+def test_parse_cmgl_decodes_ucs2_hex_body():
+    reply = ('\r\n+CMGL: 0,"REC READ","02510000",,"23/08/29,17:31:56+32"\r\n'
+             '4F60597D\r\n\r\nOK\r\n')
+    messages = mod.parse_cmgl(reply)
+    assert len(messages) == 1
+    assert messages[0].body == "你好"
+
+
+def test_parse_cpms_fields():
+    fields = mod._parse_cpms(
+        '\r\n+CPMS: "SR",20,20,"ME",23,23,"ME",23,23\r\n\r\nOK\r\n')
+    assert fields[0] == "SR"
+    assert fields[6] == "ME"
+
+
 def test_parse_cmgl_extracts_messages():
     messages = mod.parse_cmgl(_CMGL_REPLY)
     assert [(m.index, m.status, m.sender, m.timestamp, m.body) for m in messages] == [
@@ -1044,8 +1065,12 @@ def test_parse_cmgr_unparseable_returns_none():
     assert mod.parse_cmgr("\r\nOK\r\n", 1) is None
 
 
-def _fake_sms_reader_modem(master: int):
+def _fake_sms_reader_modem(master: int, commands: list[str] | None = None):
     import os, threading
+
+    def note(command: bytes) -> None:
+        if commands is not None:
+            commands.append(command.decode("ascii", "replace").strip())
 
     def run():
         buf = b""
@@ -1058,7 +1083,17 @@ def _fake_sms_reader_modem(master: int):
                 continue
             buf += data
             if b"AT+CMGF=1" in buf:
+                note(b"AT+CMGF=1")
                 os.write(master, b"\r\nOK\r\n")
+                buf = b""
+            elif b"AT+CPMS?" in buf:
+                note(b"AT+CPMS?")
+                os.write(master, b'\r\n+CPMS: "SR",20,20,"ME",23,23,"ME",23,23'
+                                 b'\r\n\r\nOK\r\n')
+                buf = b""
+            elif b"AT+CPMS=" in buf:
+                note(buf)
+                os.write(master, b"\r\n+CPMS: 20,20,23,23,23,23\r\n\r\nOK\r\n")
                 buf = b""
             elif b'AT+CMGL="ALL"' in buf:
                 os.write(master, _CMGL_REPLY.encode())
@@ -1074,7 +1109,8 @@ def test_sms_reader_fake_modem(monkeypatch):
     import os, pty
     master, slave = pty.openpty()
     port = os.ttyname(slave)
-    _fake_sms_reader_modem(master)
+    commands: list[str] = []
+    _fake_sms_reader_modem(master, commands)
     monkeypatch.setattr(mod, "find_at_port", lambda *a, **k: port)
     try:
         ok, messages, err = mod.fetch_sms_list()
@@ -1087,6 +1123,9 @@ def test_sms_reader_fake_modem(monkeypatch):
     finally:
         os.close(master)
         os.close(slave)
+    # It must read from the receive storage (mem3=ME) and restore mem1=SR.
+    assert 'AT+CPMS="ME"' in commands
+    assert 'AT+CPMS="SR"' in commands
 
 
 def test_sms_reader_no_port(monkeypatch):

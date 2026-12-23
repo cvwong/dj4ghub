@@ -613,17 +613,20 @@ done
 '''
 
 
-def test_compact_screen_is_53_columns_and_12_lines():
+def test_compact_screen_is_53_columns_and_11_lines():
     screen = mod.render_compact_screen("internet",
                                        "Dongle: connected - usb0 192.168.225.24")
     lines = screen.splitlines()
-    assert len(lines) == 12
+    assert len(lines) == 11
     for line in lines:
         visible = _ANSI.sub("", line)
         assert len(visible) == 53, (len(visible), repr(visible))
     assert "DJI 4G DONGLE" in screen
     assert "192.168.225.24" in screen
     assert "Set APN (internet)" in screen
+    assert "SMS" in screen
+    assert "Hotspot" in screen
+    assert "System" in screen
 
 
 def test_compact_screen_truncates_long_summary():
@@ -892,10 +895,48 @@ def test_compact_screen_with_hotspot_row_is_53_columns():
     screen = mod.render_compact_screen("internet", "Dongle: connected - usb0 1.2.3.4",
                                        hotspot="off")
     lines = screen.splitlines()
-    assert len(lines) == 13
+    assert len(lines) == 12
     for line in lines:
         assert len(_ANSI.sub("", line)) == 53
     assert "Hotspot" in screen
+
+
+def _assert_compact_screen(screen, line_count):
+    lines = screen.splitlines()
+    assert len(lines) == line_count
+    for line in lines:
+        assert len(_ANSI.sub("", line)) == 53
+
+
+def test_compact_submenu_lists_sms_actions():
+    screen = mod.render_compact_submenu(
+        "DJI 4G - SMS", "Inbox / Send SMS",
+        [("1", "SMS Inbox"), ("2", "Send SMS"), ("9", "Back")])
+    _assert_compact_screen(screen, 9)
+    assert "SMS Inbox" in screen
+    assert "Send SMS" in screen
+
+
+def test_compact_submenu_lists_hotspot_actions():
+    screen = mod.render_compact_submenu(
+        "DJI 4G - HOTSPOT", "Hotspot: off",
+        [("1", "Hotspot (start/stop)"), ("2", "Hotspot (SSID/password)"),
+         ("9", "Back")])
+    _assert_compact_screen(screen, 9)
+    assert "Hotspot (start/stop)" in screen
+    assert "Hotspot (SSID/password)" in screen
+
+
+def test_compact_submenu_lists_system_actions():
+    screen = mod.render_compact_submenu(
+        "DJI 4G - SYSTEM", "Status / Info / Signal / Setup",
+        [("1", "Check Status"), ("2", "Device Info"),
+         ("3", "Signal Strength"), ("4", "First-Time Setup (ECM)"),
+         ("9", "Back")])
+    _assert_compact_screen(screen, 10)
+    for label in ("Check Status", "Device Info", "Signal Strength",
+                  "First-Time Setup (ECM)"):
+        assert label in screen
 
 
 # --------------------------------------------------------------------------- #
@@ -989,10 +1030,21 @@ def test_parser_hotspot_set():
     assert args.password == "password123"
 
 
-def test_compact_screen_mentions_hotspot_settings_key():
-    screen = mod.render_compact_screen("internet", "Dongle: connected - usb0 1.2.3.4",
-                                       hotspot="off")
-    assert "p=hotspot settings" in screen
+def test_compact_menu_routes_sms_submenu(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "dongle_summary",
+                        lambda: "Dongle: connected - usb0 10.0.0.1")
+    monkeypatch.setattr(mod, "hotspot_short", lambda: "off")
+    calls = []
+    monkeypatch.setattr(mod, "sms_inbox_prompt", lambda: calls.append("inbox"))
+    monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("3\n1\n9\n9\n"))
+    assert mod.compact_menu("internet") == 0
+    out = capsys.readouterr().out
+    assert calls == ["inbox"]
+    assert "DJI 4G - SMS" in out
+    assert "SMS Inbox" in out
 
 
 # --------------------------------------------------------------------------- #
@@ -1136,6 +1188,20 @@ def test_sms_reader_no_port(monkeypatch):
     assert "No AT port" in err
 
 
+def test_sms_send_prompt(monkeypatch, capsys):
+    answers = iter(["+60123456789", "hello"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    calls = []
+    monkeypatch.setattr(
+        mod, "run_dji4g",
+        lambda args, **kw: (calls.append(args), mod.Result(0, "OK +CMGS: 5"))[1])
+    assert mod.sms_send_prompt() == 0
+    out = capsys.readouterr().out
+    assert calls == [["sms", "send", "+60123456789", "hello"]]
+    assert "OK +CMGS: 5" in out
+    assert "sms send +60123456789" in out
+
+
 def test_sms_cli_list(monkeypatch, capsys):
     message = mod.SmsMessage(1, "REC UNREAD", "+60123456789",
                              "23/12/23,22:00:00+32", "Hello")
@@ -1161,7 +1227,17 @@ def test_sms_cli_read(monkeypatch, capsys):
     assert "Body text" in out
 
 
-def test_compact_screen_mentions_sms_inbox_key():
-    screen = mod.render_compact_screen("internet", "Dongle: connected - usb0 1.2.3.4",
-                                       hotspot="off")
-    assert "i=sms" in screen
+def test_compact_menu_routes_system_submenu(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "dongle_summary",
+                        lambda: "Dongle: connected - usb0 10.0.0.1")
+    monkeypatch.setattr(mod, "hotspot_short", lambda: "off")
+    monkeypatch.setattr(mod, "run_dji4g",
+                        lambda args, **kw: mod.Result(0, "Status output"))
+    monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("5\n1\n9\n9\n"))
+    assert mod.compact_menu("internet") == 0
+    out = capsys.readouterr().out
+    assert "DJI 4G - SYSTEM" in out
+    assert "Status output" in out

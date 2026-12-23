@@ -26,8 +26,8 @@ dji4ghub.py
 ## ✨ Features
 
 - 📶 **Connect / Disconnect** the 4G connection (with optional default-route setup) *(CLI & GUI)*
-- 📊 **Status, Device Info & Signal Strength** in one place *(CLI & GUI)*
-- ✉️ **SMS** — send from the text/compact menus; read and list received messages from the CLI, both menus, and the GUI **SMS Inbox**
+- 📊 **System menu** — Check Status, Device Info, Signal Strength and First-Time Setup grouped together *(CLI, compact & GUI)*
+- ✉️ **SMS menu** — **SMS Inbox** (read/list received messages) and **Send SMS** in the GUI, text and compact menus; the CLI also has `dji4ghub sms list` / `sms read`
 - 🧪 **Built-in connectivity diagnostic** *(CLI only)*
 - ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter *(CLI & GUI)*
 - 🇲🇾 **CelcomDigi APN** — defaults to Malaysian CelcomDigi Gadget SIMs (`diginet`), overridable *(CLI & GUI)*
@@ -35,7 +35,7 @@ dji4ghub.py
 - 🔧 **Editable APN** — the GUI has an APN box; the CLI menu asks on first run. Both read and write the same saved value
 - 🔁 **One-time mode check** — hints when the dongle may not be in ECM mode yet *(CLI only)*
 - 🟢 **Connection indicator** — the GUI and menu show whether the dongle is detected and whether its `usb0` interface has an IP; the GUI logs state changes
-- 📶 **Wi-Fi hotspot** — share the 4G connection over Wi-Fi (WPA2), auto-picking a free AP-capable interface; start/stop from CLI, text menu, compact menu or GUI
+- 📶 **Hotspot menu** — share the 4G connection over Wi-Fi (WPA2), with **Hotspot (start/stop)** and **Hotspot (SSID/password)** in the GUI, text and compact menus; the CLI also has `dji4ghub hotspot ...`
 
 ---
 
@@ -99,15 +99,15 @@ sudo python3 install.py install --target cardputer-zero
 
 > **Commands:** the installer puts `dji4ghub`, `dji4g-gui` and `dji4g-menu` in `/usr/local/bin`, so the commands in this README work from any directory.
 
-> **First time (ECM mode)?** Run `sudo dji4ghub ecm` (or **Option 0** in the text menu, or **First-Time ECM Setup** in the GUI). When prompted, **physically unplug and replug** the dongle so the system re-detects it.
+> **First time (ECM mode)?** Run `sudo dji4ghub ecm` (or **System → First-Time Setup (ECM)** in the text/compact menus or the GUI). When prompted, **physically unplug and replug** the dongle so the system re-detects it.
 
 ---
 
 ## 🖥️ CLI Menu Overview
 
-Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
+Shown by `dji4ghub menu`. The GUI hub has **Connect**, **Disconnect**, **Clear Log**, an editable **APN** field, and grouped **SMS**, **Hotspot** and **System** menus (each opens a small dialog), alongside a live log pane.
 
-**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, h Hotspot, p Set hotspot Wi-Fi, i SMS Inbox, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
+**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with grouped submenus. Main keys: 1 Connect, 2 Disconnect, 3 SMS, 4 Hotspot, 5 System, 7 Diagnostic, 8 Set APN, 9 Back. Inside SMS: 1 SMS Inbox, 2 Send SMS; inside Hotspot: 1 Hotspot (start/stop), 2 Hotspot (SSID/password); inside System: 1 Check Status, 2 Device Info, 3 Signal Strength, 4 First-Time Setup (ECM). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
 
 Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
 
@@ -115,27 +115,31 @@ Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, be
 =========================================
       DJI 4G DONGLE CONTROL PANEL
 =========================================
- 0) First-Time Setup (Switch to ECM Mode)
  1) Connect (Set as Default Route)
  2) Disconnect
- 3) Check Status
- 4) Device Info (IMEI, Model)
- 5) Signal Strength
- 6) Send SMS
+ 3) SMS
+ 4) Hotspot
+ 5) System
  7) Run Diagnostic Test
  8) Set APN (diginet) & Reboot Module
- h) Hotspot (start/stop)
- p) Hotspot SSID/password
- i) SMS Inbox
  9) Exit
 =========================================
+```
+
+Submenus:
+
+```
+ SMS      1) SMS Inbox          2) Send SMS           9) Back
+ Hotspot  1) Hotspot (start/stop)   2) Hotspot (SSID/password)   9) Back
+ System   1) Check Status       2) Device Info        3) Signal Strength
+          4) First-Time Setup (ECM)   9) Back
 ```
 
 ---
 
 ## ⚙️ First-Time Setup (ECM Mode)
 
-The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup (**`dji4ghub ecm`**, **Option 0** in the menu, or the GUI's **First-Time ECM Setup** button) performs two AT commands:
+The DJI 4G Dongle ships locked in a **DJI private USB mode** (`usbnet=0`). In this mode, Linux cannot see it as a network device. The first-time setup (**`dji4ghub ecm`**, **System → First-Time Setup (ECM)** in the text/compact menus or the GUI) performs two AT commands:
 
 | Step | AT Command | Purpose |
 | :--- | :--- | :--- |
@@ -194,17 +198,17 @@ dji4ghub hotspot status
 sudo dji4ghub hotspot stop
 ```
 
-- The SSID defaults to `DJI4G-<hostname>`; the WPA2 password is generated and saved to `~/.config/dji4g-hub/hotspot.json` (shown by `hotspot start`/`hotspot status`), and reused on the next start. Set your own with `dji4ghub hotspot set --ssid ... --password ...`, the interactive `dji4ghub hotspot set`, the GUI's Start Hotspot dialog, or the `p) Hotspot SSID/password` entry in the text/compact menus.
+- The SSID defaults to `DJI4G-<hostname>`; the WPA2 password is generated and saved to `~/.config/dji4g-hub/hotspot.json` (shown by `hotspot start`/`hotspot status`), and reused on the next start. Set your own with `dji4ghub hotspot set --ssid ... --password ...`, the interactive `dji4ghub hotspot set`, or **Hotspot → Hotspot (SSID/password)** in the text, compact and GUI menus.
 - Clients get addresses from `10.42.0.0/24` (gateway `10.42.0.1`) and are NATed out through the current default route — normally `usb0` (4G). The command warns if the default route is not the dongle.
-- Also available as **`h) Hotspot`** in the text menu, the **`h`** key in the Cardputer compact menu, and the **Hotspot: on/off** button in the GUI (which opens a small SSID/password dialog when starting).
+- Also available from the grouped **Hotspot** menu (**4** in the text/compact menu, or the GUI **Hotspot** button), with separate **Hotspot (start/stop)** and **Hotspot (SSID/password)** actions.
 - Requires NetworkManager with `dnsmasq-base` and `nftables` (the installer installs them) and an AP-capable Wi-Fi adapter; check with `nmcli -f WIFI-PROPERTIES.AP device show wlan0`.
 - **Single Wi-Fi adapter:** if the only AP-capable interface is also your current network link, starting the hotspot switches it to AP mode and drops that connection. Use a second interface, manage over the hotspot itself, or pass `--iface <name> --force`. The GUI offers a confirmation dialog for taking over the busy interface; CLI and menus need `--force`.
 - `wlan0` on the Cardputer Zero is 2.4 GHz only; 5 GHz needs the USB adapter (`wlan1`). Use `--band bg|a` and `--channel N` to force a band/channel.
-- The GUI's hotspot button runs the scoped sudo-allowed `dji4ghub hotspot start/stop` helper installed by the installer (the same sudoers file also allows `dji4g`). From a terminal over SSH, if NetworkManager refuses deactivation, run the command with `sudo`.
+- The GUI's **Hotspot (start/stop)** action runs the scoped sudo-allowed `dji4ghub hotspot start/stop` helper installed by the installer (the same sudoers file also allows `dji4g`). From a terminal over SSH, if NetworkManager refuses deactivation, run the command with `sudo`.
 
 ### SMS
 
-Sending uses the menus (Option 6 / compact key `6`), which calls `dji4g sms send`. Reading received messages uses the dongle's AT port directly in text mode (`AT+CMGL` / `AT+CMGR`); no root is needed if your user is in the `dialout` group:
+Sending uses **SMS → Send SMS** in the text, compact and GUI menus, which calls `dji4g sms send`. Reading received messages uses the dongle's AT port directly in text mode (`AT+CMGL` / `AT+CMGR`); no root is needed if your user is in the `dialout` group:
 
 ```bash
 dji4ghub sms list             # list all stored messages
@@ -212,7 +216,7 @@ dji4ghub sms list --unread    # only unread ones
 dji4ghub sms read 1           # read message at index 1
 ```
 
-- Text menu: **`i) SMS Inbox`**; Cardputer compact menu: **`i`**; GUI: **SMS Inbox** button (message list, body view, Refresh).
+- Text menu: **3) SMS → 1) SMS Inbox**; compact menu: **3 → 1**; GUI: **SMS → SMS Inbox** (message list, body view, Refresh). **Send SMS** is the second action in the same menu.
 - The inbox lists messages stored on the module/SIM; the CLI/menu `sms read INDEX` loads one with `AT+CMGR` (which marks it read). Delete old messages with AT (`AT+CMGD=<index>`) to free storage.
 - The reader uses the module's receive storage (the third `AT+CPMS` memory, typically `ME`) and restores the previous selection afterwards. This matters when the default read store (e.g. the SIM `SR` store) is full or unreadable and returns `+CMS ERROR: 350`: messages in `ME` can still be listed and read.
 - Bodies returned as UCS-2 hex (common for Chinese carrier messages) are decoded automatically into text.

@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.9.2"
+__version__ = "2.10.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -632,6 +632,21 @@ def sms_inbox_prompt() -> int:
         print("Message:")
         print(message.body)
         print()
+
+
+def sms_send_prompt() -> int:
+    """Prompt for a recipient and message, send via dji4g, print the result."""
+    try:
+        number = input("Enter recipient phone number (e.g., +60123456789): ").strip()
+        message = input("Enter message text: ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return 0
+    print(f"--- Executing: sudo dji4g sms send {number} ---")
+    result = run_dji4g(["sms", "send", number, message])
+    print(result.out.strip() or "(no output)")
+    print("---------------------------------")
+    return 0 if result.ok else 1
 
 
 def sms_command(args) -> int:
@@ -1746,7 +1761,7 @@ class Installer:
         if self.apply_apn_now:
             info("The module was rebooted to apply the APN.")
         info("First time here? Run the ECM setup once, then replug the dongle:")
-        print("    sudo dji4ghub ecm     (or Option 0 in the text menu)")
+        print("    sudo dji4ghub ecm     (or System -> First-Time Setup (ECM) in the text menu)")
 
 
 # --------------------------------------------------------------------------- #
@@ -1835,12 +1850,30 @@ def _card_row(plain: str, coloured: str | None = None) -> str:
     return f"{_C_BLUE}\u2551{_C_RESET}{content}{pad}{_C_BLUE}\u2551{_C_RESET}"
 
 
-def render_compact_screen(apn: str, summary: str,
-                          hotspot: str | None = None) -> str:
-    """Return the 53-column Cardputer menu (no trailing newline)."""
+def _compact_pair(left: tuple[str, str] | None,
+                  right: tuple[str, str] | None,
+                  colw: int = 26) -> tuple[str, str]:
+    inner = CARD_INNER
+    ln, ll = left if left else ("", "")
+    rn, rl = right if right else ("", "")
+    ll = ll[:colw - 3]
+    rl = rl[:max(3, inner - colw - 3)]
+    left_plain = f" {ln} {ll}" if ln else ""
+    right_plain = f" {rn} {rl}" if rn else ""
+    lpad = " " * (colw - len(left_plain))
+    rpad = " " * (inner - colw - len(right_plain))
+    plain = left_plain + lpad + right_plain + rpad
+    left_col = (f" {_C_YELLOW}{ln}{_C_RESET} {_C_WHITE}{ll}{_C_RESET}"
+                if ln else "")
+    right_col = (f" {_C_YELLOW}{rn}{_C_RESET} {_C_WHITE}{rl}{_C_RESET}"
+                 if rn else "")
+    coloured = left_col + lpad + right_col + rpad
+    return plain, coloured
+
+
+def _compact_header(title: str, subtitle: str | None = None) -> list[str]:
     inner = CARD_INNER
     hline = "\u2550" * inner
-    title = "DJI 4G DONGLE"
     left_pad = (inner - len(title)) // 2
     title_plain = " " * left_pad + title + " " * (inner - left_pad - len(title))
     title_col = (" " * left_pad + f"{_C_CYAN}{title}{_C_RESET}"
@@ -1848,40 +1881,54 @@ def render_compact_screen(apn: str, summary: str,
     lines = [
         f"{_C_BLUE}\u2554{hline}\u2557{_C_RESET}",
         _card_row(title_plain, title_col),
-        _card_row(f" {summary}"),
-        f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}",
     ]
+    if subtitle is not None:
+        lines.append(_card_row(f" {subtitle}"))
+    lines.append(f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}")
+    return lines
+
+
+def render_compact_screen(apn: str, summary: str,
+                          hotspot: str | None = None) -> str:
+    """Return the 53-column Cardputer main menu (no trailing newline)."""
+    inner = CARD_INNER
+    hline = "\u2550" * inner
+    lines = _compact_header("DJI 4G DONGLE", summary)
     left = [
-        ("0", "ECM setup"), ("1", "Connect"), ("2", "Disconnect"),
-        ("3", "Status"), ("4", "Device Info"),
+        ("1", "Connect"), ("3", "SMS"), ("5", "System"),
+        ("8", f"Set APN ({apn})"),
     ]
     right = [
-        ("5", "Signal"), ("6", "Send SMS"), ("7", "Diagnostic"),
-        ("8", f"Set APN ({apn})"), ("9", "Back"),
+        ("2", "Disconnect"), ("4", "Hotspot"), ("7", "Diagnostic"),
+        ("9", "Back"),
     ]
-    colw = 26
-    for (ln, ll), (rn, rl) in zip(left, right):
-        ll = ll[:colw - 3]
-        rl = rl[:max(3, inner - colw - 3)]
-        left_plain = f" {ln} {ll}"
-        right_plain = f" {rn} {rl}"
-        lpad = " " * (colw - len(left_plain))
-        rpad = " " * (inner - colw - len(right_plain))
-        plain = left_plain + lpad + right_plain + rpad
-        coloured = (f" {_C_YELLOW}{ln}{_C_RESET} {_C_WHITE}{ll}{_C_RESET}" + lpad
-                    + f" {_C_YELLOW}{rn}{_C_RESET} {_C_WHITE}{rl}{_C_RESET}" + rpad)
+    for pair in zip(left, right):
+        plain, coloured = _compact_pair(*pair)
         lines.append(_card_row(plain, coloured))
     if hotspot is not None:
-        left_plain = " h Hotspot"
-        right_plain = " " + hotspot
-        lpad = " " * (colw - len(left_plain))
-        right_plain = right_plain[:max(0, inner - colw)]
-        rpad = " " * max(0, inner - colw - len(right_plain))
-        plain = left_plain + lpad + right_plain + rpad
-        coloured = (f" {_C_YELLOW}h{_C_RESET} {_C_WHITE}Hotspot{_C_RESET}" + lpad
-                    + f" {_C_DIM}{hotspot[:max(0, inner - colw - 1)]}{_C_RESET}" + rpad)
+        text = f" Hotspot: {hotspot}"
+        lines.append(_card_row(text, f"{_C_DIM}{text}{_C_RESET}"))
+    hint = "  press a key to select"
+    lines += [
+        f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}",
+        _card_row(hint, f"{_C_DIM}{hint}{_C_RESET}"),
+        f"{_C_BLUE}\u255a{hline}\u255d{_C_RESET}",
+    ]
+    return "\n".join(lines)
+
+
+def render_compact_submenu(title: str, subtitle: str,
+                           items: list[tuple[str, str]]) -> str:
+    """Return a 53-column grouped submenu (SMS / Hotspot / System)."""
+    inner = CARD_INNER
+    hline = "\u2550" * inner
+    lines = _compact_header(title, subtitle)
+    for i in range(0, len(items), 2):
+        left = items[i] if i < len(items) else None
+        right = items[i + 1] if i + 1 < len(items) else None
+        plain, coloured = _compact_pair(left, right, colw=25)
         lines.append(_card_row(plain, coloured))
-    hint = "  press a key to select  (p=hotspot settings) i=sms"
+    hint = "  press a key to select"
     lines += [
         f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}",
         _card_row(hint, f"{_C_DIM}{hint}{_C_RESET}"),
@@ -1935,6 +1982,63 @@ def compact_menu(apn: str | None = None) -> int:
         return 1
     current = apn or load_saved_apn() or DEFAULT_APN
     out = sys.stdout
+
+    def run_dji4g_action(args: list[str]) -> None:
+        out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
+        out.flush()
+        result = run_dji4g(args)
+        out.write((result.out.strip() or "(no output)") + "\n")
+        out.flush()
+        wait_key()
+
+    def sms_inbox_action() -> None:
+        out.write("\033[2J\033[H")
+        out.flush()
+        sms_inbox_prompt()
+        wait_key()
+
+    def sms_send_action() -> None:
+        out.write("\033[2J\033[H")
+        out.flush()
+        sms_send_prompt()
+        wait_key()
+
+    def hotspot_toggle_action() -> None:
+        out.write("\033[2J\033[H")
+        out.flush()
+        active, _ = hotspot_state()
+        emit = lambda line: (out.write(line + "\n"), out.flush())
+        if active:
+            hotspot_stop(emit=emit, noninteractive=not sys.stdin.isatty())
+        else:
+            hotspot_start(emit=emit, noninteractive=not sys.stdin.isatty())
+        wait_key()
+
+    def hotspot_settings_action() -> None:
+        out.write("\033[2J\033[H")
+        out.flush()
+        hotspot_settings_prompt()
+        wait_key()
+
+    def ecm_action() -> None:
+        out.write("\033[2J\033[H")
+        out.flush()
+        ecm_setup(reader=lambda line: (out.write(line + "\n"), out.flush()))
+        wait_key()
+
+    def run_submenu(title: str, subtitle, items, actions) -> None:
+        while True:
+            sub = subtitle() if callable(subtitle) else subtitle
+            out.write("\033[2J\033[H"
+                      + render_compact_submenu(title, sub, items) + "\n")
+            out.flush()
+            key = read_key()
+            if key in ("9", "q", "Q", "\x03", ""):
+                return
+            action = actions.get(key)
+            if action is not None:
+                action()
+
     while True:
         out.write("\033[2J\033[H"
                   + render_compact_screen(current, dongle_summary(), hotspot_short())
@@ -1945,57 +2049,43 @@ def compact_menu(apn: str | None = None) -> int:
             out.write("\n")
             out.flush()
             return 0
-        if key == "0":
-            out.write("\033[2J\033[H")
-            ecm_setup(reader=lambda line: (out.write(line + "\n"), out.flush()))
-            wait_key()
-        elif key in {"1", "2", "3", "4", "5", "7"}:
+        if key in {"1", "2", "7"}:
             args = {
                 "1": CONNECT_ARGS,
                 "2": ["disconnect"],
-                "3": ["status"],
-                "4": ["info"],
-                "5": ["signal"],
                 "7": ["debug", "connectivity"],
             }[key]
-            out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
-            out.flush()
-            result = run_dji4g(args)
-            out.write((result.out.strip() or "(no output)") + "\n")
-            out.flush()
-            wait_key()
-        elif key == "6":
-            out.write("\033[2J\033[H")
-            out.flush()
-            try:
-                number = input("Enter recipient phone number (e.g., +60123456789): ").strip()
-                message = input("Enter message text: ")
-            except (EOFError, KeyboardInterrupt):
-                continue
-            result = run_dji4g(["sms", "send", number, message])
-            out.write((result.out.strip() or "(no output)") + "\n")
-            out.flush()
-            wait_key()
-        elif key in ("h", "H"):
-            out.write("\033[2J\033[H")
-            out.flush()
-            active, _ = hotspot_state()
-            emit = lambda line: (out.write(line + "\n"), out.flush())
-            if active:
-                hotspot_stop(emit=emit, noninteractive=not sys.stdin.isatty())
-            else:
-                hotspot_start(emit=emit, noninteractive=not sys.stdin.isatty())
-            wait_key()
-        elif key in ("p", "P"):
-            out.write("\033[2J\033[H")
-            out.flush()
-            hotspot_settings_prompt()
-            wait_key()
-        elif key in ("i", "I"):
-            out.write("\033[2J\033[H")
-            out.flush()
-            sms_inbox_prompt()
-            wait_key()
+            run_dji4g_action(args)
+        elif key == "3":
+            run_submenu(
+                "DJI 4G - SMS",
+                "Inbox / Send SMS",
+                [("1", "SMS Inbox"), ("2", "Send SMS"), ("9", "Back")],
+                {"1": sms_inbox_action, "2": sms_send_action},
+            )
+        elif key == "4":
+            run_submenu(
+                "DJI 4G - HOTSPOT",
+                lambda: f"Hotspot: {hotspot_short()}",
+                [("1", "Hotspot (start/stop)"),
+                 ("2", "Hotspot (SSID/password)"),
+                 ("9", "Back")],
+                {"1": hotspot_toggle_action, "2": hotspot_settings_action},
+            )
+        elif key == "5":
+            run_submenu(
+                "DJI 4G - SYSTEM",
+                "Status / Info / Signal / Setup",
+                [("1", "Check Status"), ("2", "Device Info"),
+                 ("3", "Signal Strength"), ("4", "First-Time Setup (ECM)"),
+                 ("9", "Back")],
+                {
+                    "1": lambda: run_dji4g_action(["status"]),
+                    "2": lambda: run_dji4g_action(["info"]),
+                    "3": lambda: run_dji4g_action(["signal"]),
+                    "4": ecm_action,
+                },
+            )
         elif key == "8":
             out.write("\033[2J\033[H")
             out.write(f"Current APN: {current}\n\n")
@@ -2049,6 +2139,106 @@ def menu_ask_apn_init() -> str:
     return chosen
 
 
+def _submenu_header(title: str, status: str | None = None) -> None:
+    if sys.stdin.isatty():
+        print("\033[2J\033[H", end="")
+    print("=========================================")
+    print(f"{title:^41}")
+    print("=========================================")
+    if status:
+        print(f" {status}")
+
+
+def _text_run_dji4g(args) -> None:
+    print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
+    result = run_dji4g(args)
+    print(result.out.strip() or "(no output)")
+    print("---------------------------------")
+
+
+def text_sms_menu() -> None:
+    while True:
+        _submenu_header("SMS")
+        print(" 1) SMS Inbox")
+        print(" 2) Send SMS")
+        print(" 9) Back")
+        print("=========================================")
+        try:
+            choice = input("Select an option [1-9]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if choice == "1":
+            sms_inbox_prompt()
+            _pause()
+        elif choice == "2":
+            sms_send_prompt()
+            _pause()
+        elif choice in ("9", "q", "Q"):
+            return
+        else:
+            print("Invalid option. Please try again.")
+
+
+def text_hotspot_menu() -> None:
+    while True:
+        _submenu_header("HOTSPOT", f"Hotspot: {hotspot_short()}")
+        print(" 1) Hotspot (start/stop)")
+        print(" 2) Hotspot (SSID/password)")
+        print(" 9) Back")
+        print("=========================================")
+        try:
+            choice = input("Select an option [1-9]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if choice == "1":
+            active, _ = hotspot_state()
+            if active:
+                hotspot_stop()
+            else:
+                hotspot_start(noninteractive=not sys.stdin.isatty())
+            _pause()
+        elif choice == "2":
+            hotspot_settings_prompt()
+            _pause()
+        elif choice in ("9", "q", "Q"):
+            return
+        else:
+            print("Invalid option. Please try again.")
+
+
+def text_system_menu() -> None:
+    while True:
+        _submenu_header("SYSTEM", dongle_summary())
+        print(" 1) Check Status")
+        print(" 2) Device Info")
+        print(" 3) Signal Strength")
+        print(" 4) First-Time Setup (ECM)")
+        print(" 9) Back")
+        print("=========================================")
+        try:
+            choice = input("Select an option [1-9]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if choice in {"1", "2", "3"}:
+            args = {
+                "1": ["status"],
+                "2": ["info"],
+                "3": ["signal"],
+            }[choice]
+            _text_run_dji4g(args)
+            _pause()
+        elif choice == "4":
+            ecm_setup()
+            _pause()
+        elif choice in ("9", "q", "Q"):
+            return
+        else:
+            print("Invalid option. Please try again.")
+
+
 def menu_loop(apn: str | None = None) -> int:
     if not dji4g_installed():
         error("dji4g is not installed.")
@@ -2065,59 +2255,39 @@ def menu_loop(apn: str | None = None) -> int:
         print("      DJI 4G DONGLE CONTROL PANEL        ")
         print("=========================================")
         print(f" {dongle_summary()}")
-        print(" 0) First-Time Setup (Switch to ECM Mode)")
         print(" 1) Connect (Set as Default Route)")
         print(" 2) Disconnect")
-        print(" 3) Check Status")
-        print(" 4) Device Info (IMEI, Model)")
-        print(" 5) Signal Strength")
-        print(" 6) Send SMS")
+        print(" 3) SMS")
+        print(" 4) Hotspot")
+        print(" 5) System")
         print(" 7) Run Diagnostic Test")
         print(f" 8) Set APN ({current}) & Reboot Module")
-        print(" h) Hotspot (start/stop)")
-        print(" p) Hotspot SSID/password")
-        print(" i) SMS Inbox")
         print(" 9) Exit")
         print("=========================================")
 
         if _usb_mode_state() is False:
             print(" !  Hint: the dongle may not be in ECM mode.")
-            print("    If commands fail, run Option 0 (First-Time Setup).")
+            print("    If commands fail, use System -> First-Time Setup.")
 
         try:
-            choice = input("Select an option [0-9]: ").strip()
+            choice = input("Select an option [1-9]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
 
-        if choice == "0":
-            ecm_setup()
-            _pause()
-        elif choice in {"1", "2", "3", "4", "5", "7"}:
+        if choice == "3":
+            text_sms_menu()
+        elif choice == "4":
+            text_hotspot_menu()
+        elif choice == "5":
+            text_system_menu()
+        elif choice in {"1", "2", "7"}:
             args = {
                 "1": CONNECT_ARGS,
                 "2": ["disconnect"],
-                "3": ["status"],
-                "4": ["info"],
-                "5": ["signal"],
                 "7": ["debug", "connectivity"],
             }[choice]
-            print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
-            result = run_dji4g(args)
-            print(result.out.strip() or "(no output)")
-            print("---------------------------------")
-            _pause()
-        elif choice == "6":
-            try:
-                number = input("Enter recipient phone number (e.g., +60123456789): ").strip()
-                message = input("Enter message text: ")
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return 0
-            print(f"--- Executing: sudo dji4g sms send {number} ---")
-            result = run_dji4g(["sms", "send", number, message])
-            print(result.out.strip() or "(no output)")
-            print("---------------------------------")
+            _text_run_dji4g(args)
             _pause()
         elif choice == "8":
             print(f"\nCurrent APN: {current}")
@@ -2131,19 +2301,6 @@ def menu_loop(apn: str | None = None) -> int:
             if not save_apn(current):
                 print("  (Could not save the APN; it applies for this session only.)")
             apply_apn(current)
-            _pause()
-        elif choice in ("h", "H"):
-            active, _ = hotspot_state()
-            if active:
-                hotspot_stop()
-            else:
-                hotspot_start(noninteractive=not sys.stdin.isatty())
-            _pause()
-        elif choice in ("p", "P"):
-            hotspot_settings_prompt()
-            _pause()
-        elif choice in ("i", "I"):
-            sms_inbox_prompt()
             _pause()
         elif choice == "9":
             print("Exiting. Goodbye!")
@@ -2218,10 +2375,10 @@ def run_gui(apn: str | None = None) -> int:
             buttons = [
                 ("Connect", self.on_connect, 0, 0),
                 ("Disconnect", self.on_disconnect, 0, 1),
-                ("Status", self.on_status, 0, 2),
-                ("Device Info", self.on_info, 1, 0),
-                ("Signal", self.on_signal, 1, 1),
-                ("Clear Log", self.clear_log, 1, 2),
+                ("Clear Log", self.clear_log, 0, 2),
+                ("SMS", self.on_sms_menu, 1, 0),
+                ("Hotspot", self.on_hotspot_menu, 1, 1),
+                ("System", self.on_system_menu, 1, 2),
             ]
             for text, cmd, row, col in buttons:
                 ttk.Button(btn_frame, text=text, command=cmd, width=14).grid(
@@ -2244,16 +2401,6 @@ def run_gui(apn: str | None = None) -> int:
                 font=("Arial", 8), fg="#555555", wraplength=560, justify="left",
             ).pack(pady=(2, 0))
 
-            action_frame = ttk.Frame(root)
-            action_frame.pack(pady=(8, 4))
-            ttk.Button(action_frame, text="First-Time ECM Setup",
-                       command=self.on_ecm_setup, width=21).grid(row=0, column=0, padx=4)
-            self.hotspot_btn = ttk.Button(action_frame, text="Hotspot: off",
-                                          command=self.on_hotspot, width=13)
-            self.hotspot_btn.grid(row=0, column=1, padx=4)
-            ttk.Button(action_frame, text="SMS Inbox", command=self.on_sms,
-                       width=10).grid(row=0, column=2, padx=4)
-
             self.log_area = scrolledtext.ScrolledText(
                 root, wrap=tk.WORD, width=72, height=16,
                 font=("Courier", 9), state="normal")
@@ -2272,8 +2419,6 @@ def run_gui(apn: str | None = None) -> int:
             self.root.after(0, self._append_log, text)
 
         def _refresh_state(self) -> None:
-            active, _ = hotspot_state()
-            self.hotspot_btn.config(text="Hotspot: on" if active else "Hotspot: off")
             summary = dongle_summary()
             if summary != self._last_state:
                 self._last_state = summary
@@ -2305,6 +2450,28 @@ def run_gui(apn: str | None = None) -> int:
         def _run_in_thread(self, fn, *args):
             import threading
             threading.Thread(target=fn, args=args, daemon=True).start()
+
+        def _open_action_menu(self, title, items, subtitle=None):
+            dialog = tk.Toplevel(self.root)
+            dialog.title(title)
+            dialog.transient(self.root)
+            dialog.resizable(False, False)
+            tk.Label(dialog, text=title, font=("Arial", 13, "bold")).pack(
+                padx=24, pady=(12, 4))
+            if subtitle:
+                ttk.Label(dialog, text=subtitle).pack(padx=24, pady=(0, 8))
+
+            def close_then(callback):
+                def run():
+                    dialog.destroy()
+                    callback()
+                return run
+
+            for text, callback in items:
+                ttk.Button(dialog, text=text, command=close_then(callback),
+                           width=28).pack(padx=24, pady=3)
+            ttk.Button(dialog, text="Close", command=dialog.destroy,
+                       width=28).pack(padx=24, pady=(8, 12))
 
         # -- APN ------------------------------------------------------- #
 
@@ -2341,17 +2508,21 @@ def run_gui(apn: str | None = None) -> int:
 
         # -- hotspot --------------------------------------------------- #
 
-        def on_hotspot(self):
-            active, _ = hotspot_state()
-            if active:
-                self._run_in_thread(self._run_hotspot)
-            else:
-                self._open_hotspot_dialog()
+        def on_hotspot_menu(self):
+            self._open_action_menu(
+                "Hotspot",
+                [
+                    ("Hotspot (start/stop)",
+                     lambda: self._run_in_thread(self._run_hotspot)),
+                    ("Hotspot (SSID/password)", self._open_hotspot_settings),
+                ],
+                subtitle=f"Hotspot: {hotspot_short()}",
+            )
 
-        def _open_hotspot_dialog(self):
+        def _open_hotspot_settings(self):
             settings = load_hotspot_settings()
             dialog = tk.Toplevel(self.root)
-            dialog.title("Start Hotspot")
+            dialog.title("Hotspot SSID/Password")
             dialog.transient(self.root)
             dialog.resizable(False, False)
 
@@ -2372,7 +2543,7 @@ def run_gui(apn: str | None = None) -> int:
             def cancel():
                 dialog.destroy()
 
-            def start():
+            def save():
                 ssid = ssid_var.get().strip()
                 password = password_var.get()
                 if not valid_ssid(ssid):
@@ -2391,11 +2562,15 @@ def run_gui(apn: str | None = None) -> int:
                         "Hotspot", "Could not save hotspot settings.", parent=dialog)
                     return
                 dialog.destroy()
-                self._run_in_thread(self._run_hotspot)
+                active, _ = hotspot_state()
+                message = "Hotspot settings saved."
+                if active:
+                    message += " Restart the hotspot to apply."
+                self._log_main(message)
 
             buttons = ttk.Frame(dialog)
             buttons.grid(row=3, column=0, columnspan=2, pady=(8, 10))
-            ttk.Button(buttons, text="Start", command=start, width=12).grid(
+            ttk.Button(buttons, text="Save", command=save, width=12).grid(
                 row=0, column=0, padx=4)
             ttk.Button(buttons, text="Cancel", command=cancel, width=12).grid(
                 row=0, column=1, padx=4)
@@ -2440,9 +2615,67 @@ def run_gui(apn: str | None = None) -> int:
                 self._log_main("ERROR: " + (result.out.strip()
                                             or "could not start hotspot"))
 
-        # -- SMS inbox ------------------------------------------------- #
+        # -- SMS ------------------------------------------------------- #
 
-        def on_sms(self):
+        def on_sms_menu(self):
+            self._open_action_menu(
+                "SMS",
+                [
+                    ("SMS Inbox", self._open_sms_inbox),
+                    ("Send SMS", self._open_send_sms_dialog),
+                ],
+            )
+
+        def _open_send_sms_dialog(self):
+            dialog = tk.Toplevel(self.root)
+            dialog.title("Send SMS")
+            dialog.transient(self.root)
+            dialog.resizable(False, False)
+
+            ttk.Label(dialog, text="To:").grid(row=0, column=0, padx=(10, 4),
+                                               pady=(10, 4), sticky="e")
+            phone_var = tk.StringVar()
+            ttk.Entry(dialog, textvariable=phone_var, width=32).grid(
+                row=0, column=1, padx=(4, 10), pady=(10, 4))
+            ttk.Label(dialog, text="Message:").grid(row=1, column=0, padx=(10, 4),
+                                                    pady=4, sticky="e")
+            message_var = tk.StringVar()
+            ttk.Entry(dialog, textvariable=message_var, width=32).grid(
+                row=1, column=1, padx=(4, 10), pady=4)
+            tk.Label(dialog, text="Example: +60123456789", font=("Arial", 8),
+                     fg="#555555").grid(row=2, column=1, sticky="w", padx=4)
+
+            def cancel():
+                dialog.destroy()
+
+            def send():
+                phone = phone_var.get().strip()
+                message = message_var.get().strip()
+                if not phone:
+                    messagebox.showerror(
+                        "Send SMS", "Enter a phone number.", parent=dialog)
+                    return
+                if not message:
+                    messagebox.showerror(
+                        "Send SMS", "Enter a message.", parent=dialog)
+                    return
+                dialog.destroy()
+                self._log_main(f"--- Sending SMS to {phone} ---")
+                self._run_in_thread(self._send_sms_worker, phone, message)
+
+            buttons = ttk.Frame(dialog)
+            buttons.grid(row=3, column=0, columnspan=2, pady=(8, 10))
+            ttk.Button(buttons, text="Send", command=send, width=12).grid(
+                row=0, column=0, padx=4)
+            ttk.Button(buttons, text="Cancel", command=cancel, width=12).grid(
+                row=0, column=1, padx=4)
+            dialog.grab_set()
+
+        def _send_sms_worker(self, phone, message):
+            result = self._run_command(["sms", "send", phone, message], timeout=120)
+            self._log_main(result.out.strip() or "(no output)")
+
+        def _open_sms_inbox(self):
             dialog = tk.Toplevel(self.root)
             dialog.title("SMS Inbox")
             dialog.transient(self.root)
@@ -2550,6 +2783,17 @@ def run_gui(apn: str | None = None) -> int:
                     "  sudo dji4g status\n  lsusb", parent=self.root))
 
         # -- buttons --------------------------------------------------- #
+
+        def on_system_menu(self):
+            self._open_action_menu(
+                "System",
+                [
+                    ("Check Status", self.on_status),
+                    ("Device Info", self.on_info),
+                    ("Signal Strength", self.on_signal),
+                    ("First-Time Setup (ECM)", self.on_ecm_setup),
+                ],
+            )
 
         def on_connect(self):
             self._run_async(CONNECT_ARGS)

@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.9.1"
+__version__ = "2.9.2"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -2446,14 +2446,25 @@ def run_gui(apn: str | None = None) -> int:
             dialog = tk.Toplevel(self.root)
             dialog.title("SMS Inbox")
             dialog.transient(self.root)
-            dialog.geometry("600x430")
+            dialog.geometry("600x400")
+            dialog.columnconfigure(0, weight=1)
+            dialog.rowconfigure(0, weight=1)
+            dialog.rowconfigure(1, weight=1)
 
-            listbox = tk.Listbox(dialog, height=12)
-            listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 4))
-            body = tk.Text(dialog, height=8, wrap=tk.WORD)
-            body.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+            list_frame = ttk.Frame(dialog)
+            list_frame.grid(row=0, column=0, sticky="nsew", padx=10, pady=(10, 4))
+            list_frame.columnconfigure(0, weight=1)
+            list_frame.rowconfigure(0, weight=1)
+            listbox = tk.Listbox(list_frame, height=8)
+            listbox.grid(row=0, column=0, sticky="nsew")
+            list_scroll = ttk.Scrollbar(list_frame, orient="vertical",
+                                        command=listbox.yview)
+            list_scroll.grid(row=0, column=1, sticky="ns")
+            listbox.configure(yscrollcommand=list_scroll.set)
+            body = tk.Text(dialog, height=6, wrap=tk.WORD)
+            body.grid(row=1, column=0, sticky="nsew", padx=10, pady=4)
             status = tk.Label(dialog, text="Loading...", anchor="w")
-            status.pack(fill=tk.X, padx=10, pady=(0, 4))
+            status.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 4))
             messages: list[SmsMessage] = []
 
             def show_selected(_event=None):
@@ -2500,7 +2511,7 @@ def run_gui(apn: str | None = None) -> int:
 
             listbox.bind("<<ListboxSelect>>", show_selected)
             buttons = ttk.Frame(dialog)
-            buttons.pack(pady=(4, 10))
+            buttons.grid(row=3, column=0, pady=(2, 8))
             ttk.Button(buttons, text="Refresh", command=refresh,
                        width=10).grid(row=0, column=0, padx=4)
             ttk.Button(buttons, text="Close", command=close,

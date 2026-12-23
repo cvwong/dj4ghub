@@ -15,6 +15,7 @@ dji4ghub.py
 ├── compact   single-key menu for the Cardputer Zero launcher (53x14 console)
 ├── apn       show / set / detect the APN
 ├── hotspot   share the 4G connection over Wi-Fi (NetworkManager shared mode)
+├── sms       list / read received SMS
 └── ecm       switch the dongle into ECM mode (first-time setup)
 ```
 
@@ -26,7 +27,7 @@ dji4ghub.py
 
 - 📶 **Connect / Disconnect** the 4G connection (with optional default-route setup) *(CLI & GUI)*
 - 📊 **Status, Device Info & Signal Strength** in one place *(CLI & GUI)*
-- ✉️ **Send SMS** directly from the dongle *(CLI only)*
+- ✉️ **SMS** — send from the text/compact menus; read and list received messages from the CLI, both menus, and the GUI **SMS Inbox**
 - 🧪 **Built-in connectivity diagnostic** *(CLI only)*
 - ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter *(CLI & GUI)*
 - 🇲🇾 **CelcomDigi APN** — defaults to Malaysian CelcomDigi Gadget SIMs (`diginet`), overridable *(CLI & GUI)*
@@ -106,7 +107,7 @@ sudo python3 install.py install --target cardputer-zero
 
 Shown by `dji4ghub menu`. The GUI hub offers the same core actions as buttons, plus an editable **APN** field and a one-click **First-Time ECM Setup**, alongside a live log pane.
 
-**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, h Hotspot, p Set hotspot Wi-Fi, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
+**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with the same actions (0 ECM setup, 1 Connect, 2 Disconnect, 3 Status, 4 Device Info, 5 Signal, 6 Send SMS, 7 Diagnostic, 8 Set APN, h Hotspot, p Set hotspot Wi-Fi, i SMS Inbox, 9 Back). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
 
 Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
 
@@ -125,6 +126,7 @@ Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, be
  8) Set APN (diginet) & Reboot Module
  h) Hotspot (start/stop)
  p) Hotspot SSID/password
+ i) SMS Inbox
  9) Exit
 =========================================
 ```
@@ -199,6 +201,21 @@ sudo dji4ghub hotspot stop
 - **Single Wi-Fi adapter:** if the only AP-capable interface is also your current network link, starting the hotspot switches it to AP mode and drops that connection. Use a second interface, manage over the hotspot itself, or pass `--iface <name> --force`. The GUI offers a confirmation dialog for taking over the busy interface; CLI and menus need `--force`.
 - `wlan0` on the Cardputer Zero is 2.4 GHz only; 5 GHz needs the USB adapter (`wlan1`). Use `--band bg|a` and `--channel N` to force a band/channel.
 - The GUI's hotspot button runs the scoped sudo-allowed `dji4ghub hotspot start/stop` helper installed by the installer (the same sudoers file also allows `dji4g`). From a terminal over SSH, if NetworkManager refuses deactivation, run the command with `sudo`.
+
+### SMS
+
+Sending uses the menus (Option 6 / compact key `6`), which calls `dji4g sms send`. Reading received messages uses the dongle's AT port directly in text mode (`AT+CMGL` / `AT+CMGR`); no root is needed if your user is in the `dialout` group:
+
+```bash
+dji4ghub sms list             # list all stored messages
+dji4ghub sms list --unread    # only unread ones
+dji4ghub sms read 1           # read message at index 1
+```
+
+- Text menu: **`i) SMS Inbox`**; Cardputer compact menu: **`i`**; GUI: **SMS Inbox** button (message list, body view, Refresh).
+- The inbox lists messages stored on the module/SIM, then reads the selected one with `AT+CMGR` (which marks it read). Delete old messages with AT (`AT+CMGD=<index>`) to free storage.
+- The reader collects the response until the line goes quiet instead of stopping at the first `OK`, so message bodies containing `OK` or `ERROR` don't truncate the output.
+- If it reports it can't open the AT port, add your user to `dialout` (and log in again).
 
 ### Supported LTE Bands
 

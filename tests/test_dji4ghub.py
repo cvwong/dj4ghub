@@ -993,3 +993,136 @@ def test_compact_screen_mentions_hotspot_settings_key():
     screen = mod.render_compact_screen("internet", "Dongle: connected - usb0 1.2.3.4",
                                        hotspot="off")
     assert "p=hotspot settings" in screen
+
+
+# --------------------------------------------------------------------------- #
+# SMS inbox (received messages)
+# --------------------------------------------------------------------------- #
+
+_CMGL_REPLY = (
+    '\r\n+CMGL: 1,"REC UNREAD","+60123456789","","23/12/23,22:00:00+32"\r\n'
+    'Hello from tester\r\n\r\n'
+    '+CMGL: 2,"REC READ","+60111111111","","23/12/22,10:00:00+32"\r\n'
+    'Second message\r\n'
+    'OK\r\n'
+)
+_CMGR_REPLY = (
+    '\r\n+CMGR: "REC UNREAD","+60123456789","","23/12/23,22:00:00+32"\r\n'
+    'Hello from tester\r\n'
+    'OK\r\n'
+)
+
+
+def test_parse_cmgl_extracts_messages():
+    messages = mod.parse_cmgl(_CMGL_REPLY)
+    assert [(m.index, m.status, m.sender, m.timestamp, m.body) for m in messages] == [
+        (1, "REC UNREAD", "+60123456789", "23/12/23,22:00:00+32",
+         "Hello from tester"),
+        (2, "REC READ", "+60111111111", "23/12/22,10:00:00+32",
+         "Second message"),
+    ]
+
+
+def test_parse_cmgl_body_with_ok_and_error_lines():
+    reply = ('\r\n+CMGL: 3,"REC UNREAD","+601","","23/12/23,22:00:00+32"\r\n'
+             'first\r\nOK\r\nERROR\r\nlast\r\n\r\nOK\r\n')
+    messages = mod.parse_cmgl(reply)
+    assert len(messages) == 1
+    assert messages[0].body == "first\nOK\nERROR\nlast"
+
+
+def test_parse_cmgr_extracts_message():
+    message = mod.parse_cmgr(_CMGR_REPLY, 5)
+    assert message is not None
+    assert message.index == 5
+    assert message.status == "REC UNREAD"
+    assert message.sender == "+60123456789"
+    assert message.body == "Hello from tester"
+
+
+def test_parse_cmgr_unparseable_returns_none():
+    assert mod.parse_cmgr("\r\nOK\r\n", 1) is None
+
+
+def _fake_sms_reader_modem(master: int):
+    import os, threading
+
+    def run():
+        buf = b""
+        while True:
+            try:
+                data = os.read(master, 256)
+            except OSError:
+                return
+            if not data:
+                continue
+            buf += data
+            if b"AT+CMGF=1" in buf:
+                os.write(master, b"\r\nOK\r\n")
+                buf = b""
+            elif b'AT+CMGL="ALL"' in buf:
+                os.write(master, _CMGL_REPLY.encode())
+                buf = b""
+            elif b"AT+CMGR=1" in buf:
+                os.write(master, _CMGR_REPLY.encode())
+                buf = b""
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def test_sms_reader_fake_modem(monkeypatch):
+    import os, pty
+    master, slave = pty.openpty()
+    port = os.ttyname(slave)
+    _fake_sms_reader_modem(master)
+    monkeypatch.setattr(mod, "find_at_port", lambda *a, **k: port)
+    try:
+        ok, messages, err = mod.fetch_sms_list()
+        assert ok, err
+        assert len(messages) == 2
+        assert messages[0].sender == "+60123456789"
+        ok, message, err = mod.fetch_sms_message(1)
+        assert ok, err
+        assert message is not None and message.body == "Hello from tester"
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_sms_reader_no_port(monkeypatch):
+    monkeypatch.setattr(mod, "find_at_port", lambda *a, **k: None)
+    ok, messages, err = mod.fetch_sms_list()
+    assert not ok
+    assert messages == []
+    assert "No AT port" in err
+
+
+def test_sms_cli_list(monkeypatch, capsys):
+    message = mod.SmsMessage(1, "REC UNREAD", "+60123456789",
+                             "23/12/23,22:00:00+32", "Hello")
+    monkeypatch.setattr(mod, "fetch_sms_list", lambda unread=False: (True, [message], ""))
+    assert mod.main(["sms", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "[1] REC UNREAD +60123456789" in out
+    assert "Hello" in out
+
+
+def test_sms_cli_read_requires_index(monkeypatch, capsys):
+    assert mod.main(["sms", "read"]) == 2
+    captured = capsys.readouterr()
+    assert "usage: dji4ghub sms read INDEX" in (captured.out + captured.err)
+
+
+def test_sms_cli_read(monkeypatch, capsys):
+    message = mod.SmsMessage(2, "REC READ", "+601", "23/12/23", "Body text")
+    monkeypatch.setattr(mod, "fetch_sms_message", lambda index: (True, message, ""))
+    assert mod.main(["sms", "read", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "Message #2" in out
+    assert "Body text" in out
+
+
+def test_compact_screen_mentions_sms_inbox_key():
+    screen = mod.render_compact_screen("internet", "Dongle: connected - usb0 1.2.3.4",
+                                       hotspot="off")
+    assert "i=sms" in screen

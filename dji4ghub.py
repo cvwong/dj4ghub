@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.8.0"
+__version__ = "2.9.0"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -366,6 +366,261 @@ def sms_send(port: str, phone: str, message: str,
             os.close(fd)
         except OSError:
             pass
+
+
+@dataclass
+class SmsMessage:
+    index: int | None
+    status: str
+    sender: str
+    timestamp: str
+    body: str
+
+
+def _split_at_fields(text: str) -> list[str]:
+    """Split an AT response header on commas, respecting quoted fields."""
+    fields: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            if in_quotes and i + 1 < len(text) and text[i + 1] == '"':
+                current.append('"')
+                i += 1
+            else:
+                in_quotes = not in_quotes
+        elif ch == "," and not in_quotes:
+            fields.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+        i += 1
+    fields.append("".join(current).strip())
+    return fields
+
+
+def _sms_response_lines(response: str) -> list[str]:
+    lines = response.replace("\r", "").split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines:
+        last = lines[-1].strip()
+        if (last in ("OK", "ERROR") or last.startswith("+CMS ERROR")
+                or last.startswith("+CME ERROR")):
+            lines.pop()
+    return lines
+
+
+def parse_cmgl(response: str) -> list[SmsMessage]:
+    """Parse the text-mode reply to AT+CMGL (one or more messages)."""
+    messages: list[SmsMessage] = []
+    current: SmsMessage | None = None
+    body: list[str] = []
+
+    for line in _sms_response_lines(response):
+        if line.startswith("+CMGL:"):
+            if current is not None:
+                current.body = "\n".join(body).strip()
+                messages.append(current)
+            fields = _split_at_fields(line[len("+CMGL:"):].strip())
+            try:
+                index = int(fields[0]) if fields else None
+            except ValueError:
+                index = None
+            current = SmsMessage(
+                index=index,
+                status=fields[1] if len(fields) > 1 else "",
+                sender=fields[2] if len(fields) > 2 else "",
+                timestamp=(fields[4] if len(fields) > 4 else
+                           (fields[3] if len(fields) > 3 else "")),
+                body="",
+            )
+            body = []
+        elif current is not None:
+            body.append(line)
+    if current is not None:
+        current.body = "\n".join(body).strip()
+        messages.append(current)
+    return messages
+
+
+def parse_cmgr(response: str, index: int | None = None) -> SmsMessage | None:
+    """Parse the text-mode reply to AT+CMGR."""
+    current: SmsMessage | None = None
+    body: list[str] = []
+    for line in _sms_response_lines(response):
+        if line.startswith("+CMGR:"):
+            fields = _split_at_fields(line[len("+CMGR:"):].strip())
+            current = SmsMessage(
+                index=index,
+                status=fields[0] if fields else "",
+                sender=fields[1] if len(fields) > 1 else "",
+                timestamp=fields[3] if len(fields) > 3 else "",
+                body="",
+            )
+        elif current is not None:
+            body.append(line)
+    if current is None:
+        return None
+    current.body = "\n".join(body).strip()
+    return current
+
+
+def _collect_at_quiet(fd: int, timeout: float = 10.0, quiet: float = 0.8) -> str:
+    """Read until the modem goes quiet, without stopping on a body 'OK'."""
+    deadline = time.monotonic() + timeout
+    last_data = time.monotonic()
+    chunks: list[bytes] = []
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            try:
+                data = os.read(fd, 512)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+            last_data = time.monotonic()
+        elif chunks and time.monotonic() - last_data >= quiet:
+            break
+    return b"".join(chunks).decode("utf-8", "replace")
+
+
+def _sms_terminal(response: str) -> str | None:
+    lines = [line.strip() for line in response.replace("\r", "").split("\n")
+             if line.strip()]
+    if not lines:
+        return None
+    last = lines[-1]
+    if last == "OK":
+        return "ok"
+    if (last == "ERROR" or last.startswith("+CMS ERROR")
+            or last.startswith("+CME ERROR")):
+        return "error"
+    return None
+
+
+def sms_at_read(command: str, timeout: float = 10.0) -> tuple[bool, str, str]:
+    """Read received SMS directly on the AT port (text mode)."""
+    port = find_at_port()
+    if not port:
+        return False, "", "No AT port found (is the dongle connected?)"
+    fd = _open_at_port(port)
+    if fd is None:
+        return False, "", f"Could not open {port} (check the dialout group)"
+    try:
+        os.write(fd, b"AT+CMGF=1\r")
+        setup = _read_until(fd, 3.0, (b"OK", b"ERROR"))
+        if "OK" not in setup:
+            return False, setup, "Could not put the modem in SMS text mode"
+        os.write(fd, (command + "\r").encode("utf-8", "replace"))
+        response = _collect_at_quiet(fd, timeout=timeout, quiet=0.8)
+        terminal = _sms_terminal(response)
+        if terminal == "error":
+            return False, response, "Modem returned an error while reading SMS"
+        if terminal != "ok":
+            return False, response, "No complete response from the modem"
+        return True, response, ""
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def fetch_sms_list(unread: bool = False) -> tuple[bool, list[SmsMessage], str]:
+    command = 'AT+CMGL="REC UNREAD"' if unread else 'AT+CMGL="ALL"'
+    ok, response, err = sms_at_read(command, timeout=15.0)
+    if not ok:
+        return False, [], err
+    return True, parse_cmgl(response), ""
+
+
+def fetch_sms_message(index: int) -> tuple[bool, SmsMessage | None, str]:
+    ok, response, err = sms_at_read(f"AT+CMGR={index}", timeout=15.0)
+    if not ok:
+        return False, None, err
+    message = parse_cmgr(response, index)
+    if message is None:
+        return False, None, "Could not parse the SMS response"
+    return True, message, ""
+
+
+def sms_preview(message: SmsMessage, limit: int = 48) -> str:
+    body = " ".join(message.body.split())
+    return body if len(body) <= limit else body[:limit - 3] + "..."
+
+
+def sms_inbox_prompt() -> int:
+    """Interactive inbox used by the text and compact menus."""
+    ok, messages, err = fetch_sms_list()
+    if not ok:
+        print("ERROR: " + err)
+        return 1
+    if not messages:
+        print("No SMS messages.")
+        return 0
+    print(f"SMS inbox: {len(messages)} message(s)")
+    for message in messages:
+        print(f" [{message.index}] {message.status} {message.sender} "
+              f"{message.timestamp} - {sms_preview(message)}")
+    while True:
+        try:
+            choice = input("Read message # (Enter to return): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not choice:
+            return 0
+        try:
+            index = int(choice)
+        except ValueError:
+            print("Invalid message number.")
+            continue
+        ok, message, err = fetch_sms_message(index)
+        if not ok or message is None:
+            print("ERROR: " + err)
+            continue
+        print(f"\nFrom: {message.sender}")
+        print(f"Status: {message.status}")
+        print(f"Date: {message.timestamp}")
+        print("Message:")
+        print(message.body)
+        print()
+
+
+def sms_command(args) -> int:
+    if args.action == "list":
+        ok, messages, err = fetch_sms_list(unread=args.unread)
+        if not ok:
+            error(err)
+            return 1
+        if not messages:
+            print("No SMS messages.")
+            return 0
+        for message in messages:
+            print(f"[{message.index}] {message.status} {message.sender} "
+                  f"{message.timestamp}")
+            if message.body:
+                print("    " + sms_preview(message, 64))
+        return 0
+    if args.index is None:
+        error("usage: dji4ghub sms read INDEX")
+        return 2
+    ok, message, err = fetch_sms_message(args.index)
+    if not ok or message is None:
+        error(err)
+        return 1
+    print(f"Message #{message.index}")
+    print(f"Status: {message.status}")
+    print(f"From: {message.sender}")
+    print(f"Date: {message.timestamp}")
+    print("Message:")
+    print(message.body)
+    return 0
 
 
 def probe_at(port: str, timeout: float = 0.8) -> bool:
@@ -1584,7 +1839,7 @@ def render_compact_screen(apn: str, summary: str,
         coloured = (f" {_C_YELLOW}h{_C_RESET} {_C_WHITE}Hotspot{_C_RESET}" + lpad
                     + f" {_C_DIM}{hotspot[:max(0, inner - colw - 1)]}{_C_RESET}" + rpad)
         lines.append(_card_row(plain, coloured))
-    hint = "  press a key to select  (p=hotspot settings)"
+    hint = "  press a key to select  (p=hotspot settings) i=sms"
     lines += [
         f"{_C_BLUE}\u2560{hline}\u2563{_C_RESET}",
         _card_row(hint, f"{_C_DIM}{hint}{_C_RESET}"),
@@ -1694,6 +1949,11 @@ def compact_menu(apn: str | None = None) -> int:
             out.flush()
             hotspot_settings_prompt()
             wait_key()
+        elif key in ("i", "I"):
+            out.write("\033[2J\033[H")
+            out.flush()
+            sms_inbox_prompt()
+            wait_key()
         elif key == "8":
             out.write("\033[2J\033[H")
             out.write(f"Current APN: {current}\n\n")
@@ -1774,6 +2034,7 @@ def menu_loop(apn: str | None = None) -> int:
         print(f" 8) Set APN ({current}) & Reboot Module")
         print(" h) Hotspot (start/stop)")
         print(" p) Hotspot SSID/password")
+        print(" i) SMS Inbox")
         print(" 9) Exit")
         print("=========================================")
 
@@ -1838,6 +2099,9 @@ def menu_loop(apn: str | None = None) -> int:
             _pause()
         elif choice in ("p", "P"):
             hotspot_settings_prompt()
+            _pause()
+        elif choice in ("i", "I"):
+            sms_inbox_prompt()
             _pause()
         elif choice == "9":
             print("Exiting. Goodbye!")
@@ -1941,10 +2205,12 @@ def run_gui(apn: str | None = None) -> int:
             action_frame = ttk.Frame(root)
             action_frame.pack(pady=(8, 4))
             ttk.Button(action_frame, text="First-Time ECM Setup",
-                       command=self.on_ecm_setup, width=22).grid(row=0, column=0, padx=4)
+                       command=self.on_ecm_setup, width=21).grid(row=0, column=0, padx=4)
             self.hotspot_btn = ttk.Button(action_frame, text="Hotspot: off",
-                                          command=self.on_hotspot, width=15)
+                                          command=self.on_hotspot, width=13)
             self.hotspot_btn.grid(row=0, column=1, padx=4)
+            ttk.Button(action_frame, text="SMS Inbox", command=self.on_sms,
+                       width=10).grid(row=0, column=2, padx=4)
 
             self.log_area = scrolledtext.ScrolledText(
                 root, wrap=tk.WORD, width=72, height=16,
@@ -2132,6 +2398,73 @@ def run_gui(apn: str | None = None) -> int:
                 self._log_main("ERROR: " + (result.out.strip()
                                             or "could not start hotspot"))
 
+        # -- SMS inbox ------------------------------------------------- #
+
+        def on_sms(self):
+            dialog = tk.Toplevel(self.root)
+            dialog.title("SMS Inbox")
+            dialog.transient(self.root)
+            dialog.geometry("600x430")
+
+            listbox = tk.Listbox(dialog, height=12)
+            listbox.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 4))
+            body = tk.Text(dialog, height=8, wrap=tk.WORD)
+            body.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+            status = tk.Label(dialog, text="Loading...", anchor="w")
+            status.pack(fill=tk.X, padx=10, pady=(0, 4))
+            messages: list[SmsMessage] = []
+
+            def show_selected(_event=None):
+                selection = listbox.curselection()
+                if not selection:
+                    return
+                message = messages[selection[0]]
+                body.delete("1.0", tk.END)
+                body.insert(tk.END, f"From: {message.sender}\n"
+                                    f"Status: {message.status}\n"
+                                    f"Date: {message.timestamp}\n\n"
+                                    f"{message.body}\n")
+
+            def populate(ok, fetched, err):
+                messages.clear()
+                messages.extend(fetched)
+                listbox.delete(0, tk.END)
+                body.delete("1.0", tk.END)
+                if not ok:
+                    status.config(text="ERROR: " + err)
+                    return
+                if not fetched:
+                    status.config(text="No SMS messages.")
+                    return
+                for message in fetched:
+                    preview = sms_preview(message, 60)
+                    listbox.insert(
+                        tk.END,
+                        f"[{message.index}] {message.status} {message.sender} "
+                        f"{message.timestamp} - {preview}")
+                status.config(text=f"{len(fetched)} message(s)")
+
+            def refresh():
+                status.config(text="Loading SMS...")
+
+                def worker():
+                    ok, fetched, err = fetch_sms_list()
+                    self.root.after(0, populate, ok, fetched, err)
+
+                self._run_in_thread(worker)
+
+            def close():
+                dialog.destroy()
+
+            listbox.bind("<<ListboxSelect>>", show_selected)
+            buttons = ttk.Frame(dialog)
+            buttons.pack(pady=(4, 10))
+            ttk.Button(buttons, text="Refresh", command=refresh,
+                       width=10).grid(row=0, column=0, padx=4)
+            ttk.Button(buttons, text="Close", command=close,
+                       width=10).grid(row=0, column=1, padx=4)
+            refresh()
+
         # -- ECM setup ------------------------------------------------- #
 
         def on_ecm_setup(self):
@@ -2257,6 +2590,13 @@ def build_parser() -> argparse.ArgumentParser:
     hotspot.add_argument("--force", action="store_true",
                          help="use an interface that is currently connected (drops that connection)")
 
+    sms_cmd = sub.add_parser("sms", help="list or read received SMS")
+    sms_cmd.add_argument("action", choices=("list", "read"))
+    sms_cmd.add_argument("index", nargs="?", type=int,
+                         help="message index for 'read'")
+    sms_cmd.add_argument("--unread", action="store_true",
+                         help="only list unread messages")
+
     ecm_cmd = sub.add_parser("ecm", help="switch the dongle into ECM mode (first-time setup)")
     ecm_cmd.add_argument("--usbid", action="store_true",
                          help="also rewrite the USB ID to 2C7C:0125 "
@@ -2374,6 +2714,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_apn(args)
     if command == "hotspot":
         return hotspot_command(args)
+    if command == "sms":
+        return sms_command(args)
     if command == "ecm":
         return 0 if ecm_setup(set_usbid=args.usbid).ok else 1
     parser.print_help()

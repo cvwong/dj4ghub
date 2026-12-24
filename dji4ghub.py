@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.10.2"
+__version__ = "2.10.3"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -112,6 +112,28 @@ CONNECT_ARGS = ["connect", "--route", "--no-reconnect"]
 # only the sudo child, leaving the root-owned dji4g running underneath it.
 CONNECT_TIMEOUT = 180
 DIAGNOSTIC_TIMEOUT = 240
+
+# Neither menu can show progress while the child runs, so a silent three-minute
+# wait reads as a freeze and invites someone to pull power mid-configuration.
+# The two long actions therefore announce themselves on one line under the
+# "--- Executing ---" banner. Kept short: the compact card targets a 53-column
+# console, and the hint is written on its own line.
+CONNECT_HINT = "(up to a minute; Ctrl-C aborts)"
+DIAGNOSTIC_HINT = "(15 steps, several minutes; Ctrl-C aborts)"
+
+
+def action_hint(args) -> str | None:
+    """Note for the actions whose wait is long enough to look like a hang.
+
+    Keyed on the argument vector like the timeouts, so it keeps working when the
+    menus are regrouped and the dispatching function never sees the key pressed.
+    """
+    head = list(args)
+    if head[:1] == ["connect"]:
+        return CONNECT_HINT
+    if head[:2] == ["debug", "connectivity"]:
+        return DIAGNOSTIC_HINT
+    return None
 
 ICON_SVG = """\
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
@@ -1998,6 +2020,9 @@ def compact_menu(apn: str | None = None) -> int:
 
     def run_dji4g_action(args: list[str], timeout: float = 20) -> None:
         out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
+        hint = action_hint(args)
+        if hint:
+            out.write(hint + "\n")
         out.flush()
         result = run_dji4g(args, timeout=timeout)
         out.write((result.out.strip() or "(no output)") + "\n")
@@ -2164,6 +2189,9 @@ def _submenu_header(title: str, status: str | None = None) -> None:
 
 def _text_run_dji4g(args, timeout: float = 20) -> None:
     print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
+    hint = action_hint(args)
+    if hint:
+        print(hint)
     result = run_dji4g(args, timeout=timeout)
     print(result.out.strip() or "(no output)")
     print("---------------------------------")

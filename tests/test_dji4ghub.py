@@ -1230,6 +1230,52 @@ def test_long_action_timeouts_are_above_the_measured_worst_case():
     assert mod.DIAGNOSTIC_TIMEOUT > mod.CONNECT_TIMEOUT
 
 
+def test_action_hint_covers_only_the_long_actions():
+    assert mod.action_hint(mod.CONNECT_ARGS) == mod.CONNECT_HINT
+    assert mod.action_hint(["debug", "connectivity"]) == mod.DIAGNOSTIC_HINT
+    # Anything bounded by the 20 s default stays silent, or the banner would
+    # cry wolf on every quick status check.
+    for args in (["status"], ["info"], ["signal"], ["disconnect"],
+                 ["sms", "send", "+60123456789", "hi"], []):
+        assert mod.action_hint(args) is None
+
+
+def test_long_action_hints_fit_a_small_console():
+    # The compact card targets a 53-column console (CARD_INNER = 51 plus two
+    # borders) and the hint is written on its own line under the banner.
+    assert len(mod.CONNECT_HINT) <= 51
+    assert len(mod.DIAGNOSTIC_HINT) <= 51
+
+
+def test_compact_menu_connect_prints_the_hint(monkeypatch, capsys):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
+    monkeypatch.setattr(mod, "hotspot_short", lambda: "off")
+    monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("1\n9\n"))
+    monkeypatch.setattr(mod, "run_dji4g",
+                        lambda args, **kw: mod.Result(0, "ok"))
+    assert mod.compact_menu("internet") == 0
+    assert mod.CONNECT_HINT in capsys.readouterr().out
+
+
+def test_text_run_dji4g_prints_the_diagnostic_hint(monkeypatch, capsys):
+    monkeypatch.setattr(mod, "run_dji4g",
+                        lambda args, **kw: mod.Result(0, "ok"))
+    mod._text_run_dji4g(["debug", "connectivity"], mod.DIAGNOSTIC_TIMEOUT)
+    assert mod.DIAGNOSTIC_HINT in capsys.readouterr().out
+
+
+def test_text_run_dji4g_prints_no_hint_for_short_actions(monkeypatch, capsys):
+    monkeypatch.setattr(mod, "run_dji4g",
+                        lambda args, **kw: mod.Result(0, "ok"))
+    mod._text_run_dji4g(["status"], 20)
+    out = capsys.readouterr().out
+    assert mod.CONNECT_HINT not in out
+    assert mod.DIAGNOSTIC_HINT not in out
+
+
 def test_text_menu_connect_uses_the_connect_timeout(monkeypatch):
     import io
     monkeypatch.setattr(mod, "dji4g_installed", lambda: True)

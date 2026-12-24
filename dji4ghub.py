@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.10.1"
+__version__ = "2.10.2"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -99,6 +99,19 @@ APN_EXAMPLES = (
 # given, which would block the menu until its command timeout.  Connect
 # one-shot from the UI; the watchdog can be started from a shell when wanted.
 CONNECT_ARGS = ["connect", "--route", "--no-reconnect"]
+
+# Long-running dji4g actions need well over the 20 s default ceiling.
+# `connect --route --no-reconnect` ends in a DHCP lease on the ECM interface
+# (tens of seconds when the module gets no offer), a `ping -c 2 -W 3` and a
+# `curl --connect-timeout 5` probe; `debug connectivity` is a 15-step sweep
+# that repeats the same bring-up and adds seven AT exchanges. Worst cases
+# derived from dji4g v2.0.0 are ~85 s and ~100 s, so these leave about 2x
+# headroom while still bounding the wait. The ceiling matters most on the
+# failure path - a missing offer or slow registration is exactly when a
+# diagnostic needs to finish rather than time out, and a timeout here kills
+# only the sudo child, leaving the root-owned dji4g running underneath it.
+CONNECT_TIMEOUT = 180
+DIAGNOSTIC_TIMEOUT = 240
 
 ICON_SVG = """\
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
@@ -2051,9 +2064,9 @@ def compact_menu(apn: str | None = None) -> int:
             return 0
         if key in {"1", "2", "7"}:
             args, timeout = {
-                "1": (CONNECT_ARGS, 60),
+                "1": (CONNECT_ARGS, CONNECT_TIMEOUT),
                 "2": (["disconnect"], 30),
-                "7": (["debug", "connectivity"], 60),
+                "7": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
             }[key]
             run_dji4g_action(args, timeout)
         elif key == "3":
@@ -2283,9 +2296,9 @@ def menu_loop(apn: str | None = None) -> int:
             text_system_menu()
         elif choice in {"1", "2", "7"}:
             args, timeout = {
-                "1": (CONNECT_ARGS, 60),
+                "1": (CONNECT_ARGS, CONNECT_TIMEOUT),
                 "2": (["disconnect"], 30),
-                "7": (["debug", "connectivity"], 60),
+                "7": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
             }[choice]
             _text_run_dji4g(args, timeout)
             _pause()
@@ -2797,7 +2810,7 @@ def run_gui(apn: str | None = None) -> int:
             )
 
         def on_connect(self):
-            self._run_async(CONNECT_ARGS, 60)
+            self._run_async(CONNECT_ARGS, CONNECT_TIMEOUT)
 
         def on_disconnect(self):
             self._run_async(["disconnect"], 30)

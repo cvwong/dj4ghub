@@ -1213,7 +1213,24 @@ def test_run_dji4g_default_and_override_timeouts(monkeypatch):
     assert captured == [20, 60]
 
 
-def test_text_menu_connect_uses_60s_timeout(monkeypatch):
+def test_long_action_timeouts_are_above_the_measured_worst_case():
+    """Pin the VALUES, not just the wiring.
+
+    The menu tests below assert against mod.CONNECT_TIMEOUT / mod.DIAGNOSTIC_TIMEOUT,
+    which proves the menus pass the constants through but cannot fail when a
+    constant is lowered - mutation-tested: setting either to 60 left the whole
+    suite green. 60 s is precisely the value that timed out on a working setup:
+    worst cases derived from dji4g v2.0.0 are ~85 s for `connect --route
+    --no-reconnect` (dhclient lease with no offer, `ping -c 2 -W 3`, a
+    `curl --connect-timeout 5` probe) and ~100 s for the 15-step
+    `debug connectivity` sweep. Floors, not equalities, so raising them is fine.
+    """
+    assert mod.CONNECT_TIMEOUT >= 180
+    assert mod.DIAGNOSTIC_TIMEOUT >= 240
+    assert mod.DIAGNOSTIC_TIMEOUT > mod.CONNECT_TIMEOUT
+
+
+def test_text_menu_connect_uses_the_connect_timeout(monkeypatch):
     import io
     monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
     monkeypatch.setattr(mod, "_usb_mode_state", lambda: None)
@@ -1225,10 +1242,11 @@ def test_text_menu_connect_uses_60s_timeout(monkeypatch):
         lambda args, **kw: (captured.append((args, kw.get("timeout"))),
                             mod.Result(0, "ok"))[1])
     assert mod.menu_loop("internet") == 0
-    assert captured == [(["connect", "--route", "--no-reconnect"], 60)]
+    assert captured == [(["connect", "--route", "--no-reconnect"],
+                         mod.CONNECT_TIMEOUT)]
 
 
-def test_compact_menu_connect_uses_60s_timeout(monkeypatch):
+def test_compact_menu_connect_uses_the_connect_timeout(monkeypatch):
     import io
     monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
     monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
@@ -1241,7 +1259,39 @@ def test_compact_menu_connect_uses_60s_timeout(monkeypatch):
         lambda args, **kw: (captured.append((args, kw.get("timeout"))),
                             mod.Result(0, "ok"))[1])
     assert mod.compact_menu("internet") == 0
-    assert captured == [(["connect", "--route", "--no-reconnect"], 60)]
+    assert captured == [(["connect", "--route", "--no-reconnect"],
+                         mod.CONNECT_TIMEOUT)]
+
+
+def test_text_menu_diagnostic_uses_the_diagnostic_timeout(monkeypatch):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "_usb_mode_state", lambda: None)
+    monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("7\n9\n"))
+    captured = []
+    monkeypatch.setattr(
+        mod, "run_dji4g",
+        lambda args, **kw: (captured.append((args, kw.get("timeout"))),
+                            mod.Result(0, "ok"))[1])
+    assert mod.menu_loop("internet") == 0
+    assert captured == [(["debug", "connectivity"], mod.DIAGNOSTIC_TIMEOUT)]
+
+
+def test_compact_menu_diagnostic_uses_the_diagnostic_timeout(monkeypatch):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
+    monkeypatch.setattr(mod, "hotspot_short", lambda: "off")
+    monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("7\n9\n"))
+    captured = []
+    monkeypatch.setattr(
+        mod, "run_dji4g",
+        lambda args, **kw: (captured.append((args, kw.get("timeout"))),
+                            mod.Result(0, "ok"))[1])
+    assert mod.compact_menu("internet") == 0
+    assert captured == [(["debug", "connectivity"], mod.DIAGNOSTIC_TIMEOUT)]
 
 
 def test_sms_cli_list(monkeypatch, capsys):

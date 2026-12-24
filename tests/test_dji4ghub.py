@@ -1194,12 +1194,54 @@ def test_sms_send_prompt(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(
         mod, "run_dji4g",
-        lambda args, **kw: (calls.append(args), mod.Result(0, "OK +CMGS: 5"))[1])
+        lambda args, **kw: (calls.append((args, kw.get("timeout"))),
+                            mod.Result(0, "OK +CMGS: 5"))[1])
     assert mod.sms_send_prompt() == 0
     out = capsys.readouterr().out
-    assert calls == [["sms", "send", "+60123456789", "hello"]]
+    assert calls == [(["sms", "send", "+60123456789", "hello"], 60)]
     assert "OK +CMGS: 5" in out
     assert "sms send +60123456789" in out
+
+
+def test_run_dji4g_default_and_override_timeouts(monkeypatch):
+    captured = []
+    monkeypatch.setattr(
+        mod, "run",
+        lambda cmd, timeout=60, **kw: (captured.append(timeout), mod.Result(0, ""))[1])
+    mod.run_dji4g(["status"])
+    mod.run_dji4g(["connect"], timeout=60)
+    assert captured == [20, 60]
+
+
+def test_text_menu_connect_uses_60s_timeout(monkeypatch):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "_usb_mode_state", lambda: None)
+    monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("1\n9\n"))
+    captured = []
+    monkeypatch.setattr(
+        mod, "run_dji4g",
+        lambda args, **kw: (captured.append((args, kw.get("timeout"))),
+                            mod.Result(0, "ok"))[1])
+    assert mod.menu_loop("internet") == 0
+    assert captured == [(["connect", "--route", "--no-reconnect"], 60)]
+
+
+def test_compact_menu_connect_uses_60s_timeout(monkeypatch):
+    import io
+    monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
+    monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
+    monkeypatch.setattr(mod, "hotspot_short", lambda: "off")
+    monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("1\n9\n"))
+    captured = []
+    monkeypatch.setattr(
+        mod, "run_dji4g",
+        lambda args, **kw: (captured.append((args, kw.get("timeout"))),
+                            mod.Result(0, "ok"))[1])
+    assert mod.compact_menu("internet") == 0
+    assert captured == [(["connect", "--route", "--no-reconnect"], 60)]
 
 
 def test_sms_cli_list(monkeypatch, capsys):

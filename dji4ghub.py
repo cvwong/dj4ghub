@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.10.0"
+__version__ = "2.10.1"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -244,7 +244,7 @@ def dji4g_prefix(noninteractive: bool = False) -> list[str]:
     return ["sudo", "-n"] if noninteractive else ["sudo"]
 
 
-def run_dji4g(args: list[str], timeout: float = 60, noninteractive: bool = False) -> Result:
+def run_dji4g(args: list[str], timeout: float = 20, noninteractive: bool = False) -> Result:
     return run(dji4g_prefix(noninteractive) + ["dji4g"] + args, timeout=timeout)
 
 
@@ -643,7 +643,7 @@ def sms_send_prompt() -> int:
         print()
         return 0
     print(f"--- Executing: sudo dji4g sms send {number} ---")
-    result = run_dji4g(["sms", "send", number, message])
+    result = run_dji4g(["sms", "send", number, message], timeout=60)
     print(result.out.strip() or "(no output)")
     print("---------------------------------")
     return 0 if result.ok else 1
@@ -1983,10 +1983,10 @@ def compact_menu(apn: str | None = None) -> int:
     current = apn or load_saved_apn() or DEFAULT_APN
     out = sys.stdout
 
-    def run_dji4g_action(args: list[str]) -> None:
+    def run_dji4g_action(args: list[str], timeout: float = 20) -> None:
         out.write(f"\033[2J\033[H--- Executing: sudo dji4g {' '.join(args)} ---\n")
         out.flush()
-        result = run_dji4g(args)
+        result = run_dji4g(args, timeout=timeout)
         out.write((result.out.strip() or "(no output)") + "\n")
         out.flush()
         wait_key()
@@ -2050,12 +2050,12 @@ def compact_menu(apn: str | None = None) -> int:
             out.flush()
             return 0
         if key in {"1", "2", "7"}:
-            args = {
-                "1": CONNECT_ARGS,
-                "2": ["disconnect"],
-                "7": ["debug", "connectivity"],
+            args, timeout = {
+                "1": (CONNECT_ARGS, 60),
+                "2": (["disconnect"], 30),
+                "7": (["debug", "connectivity"], 60),
             }[key]
-            run_dji4g_action(args)
+            run_dji4g_action(args, timeout)
         elif key == "3":
             run_submenu(
                 "DJI 4G - SMS",
@@ -2149,9 +2149,9 @@ def _submenu_header(title: str, status: str | None = None) -> None:
         print(f" {status}")
 
 
-def _text_run_dji4g(args) -> None:
+def _text_run_dji4g(args, timeout: float = 20) -> None:
     print(f"--- Executing: sudo dji4g {' '.join(args)} ---")
-    result = run_dji4g(args)
+    result = run_dji4g(args, timeout=timeout)
     print(result.out.strip() or "(no output)")
     print("---------------------------------")
 
@@ -2282,12 +2282,12 @@ def menu_loop(apn: str | None = None) -> int:
         elif choice == "5":
             text_system_menu()
         elif choice in {"1", "2", "7"}:
-            args = {
-                "1": CONNECT_ARGS,
-                "2": ["disconnect"],
-                "7": ["debug", "connectivity"],
+            args, timeout = {
+                "1": (CONNECT_ARGS, 60),
+                "2": (["disconnect"], 30),
+                "7": (["debug", "connectivity"], 60),
             }[choice]
-            _text_run_dji4g(args)
+            _text_run_dji4g(args, timeout)
             _pause()
         elif choice == "8":
             print(f"\nCurrent APN: {current}")
@@ -2435,17 +2435,18 @@ def run_gui(apn: str | None = None) -> int:
 
         # -- command execution ----------------------------------------- #
 
-        def _run_command(self, args, timeout=60):
+        def _run_command(self, args, timeout=20):
             return run_dji4g(args, timeout=timeout, noninteractive=True)
 
-        def _execute(self, args):
-            result = self._run_command(args)
+        def _execute(self, args, timeout=20):
+            result = self._run_command(args, timeout=timeout)
             self._log_main(result.out.strip() or "(Command executed, no output)")
 
-        def _run_async(self, args):
+        def _run_async(self, args, timeout=20):
             self._append_log(f"--- Executing: sudo dji4g {' '.join(args)} ---")
             import threading
-            threading.Thread(target=self._execute, args=(args,), daemon=True).start()
+            threading.Thread(target=self._execute, args=(args, timeout),
+                             daemon=True).start()
 
         def _run_in_thread(self, fn, *args):
             import threading
@@ -2672,7 +2673,7 @@ def run_gui(apn: str | None = None) -> int:
             dialog.grab_set()
 
         def _send_sms_worker(self, phone, message):
-            result = self._run_command(["sms", "send", phone, message], timeout=120)
+            result = self._run_command(["sms", "send", phone, message], timeout=60)
             self._log_main(result.out.strip() or "(no output)")
 
         def _open_sms_inbox(self):
@@ -2796,10 +2797,10 @@ def run_gui(apn: str | None = None) -> int:
             )
 
         def on_connect(self):
-            self._run_async(CONNECT_ARGS)
+            self._run_async(CONNECT_ARGS, 60)
 
         def on_disconnect(self):
-            self._run_async(["disconnect"])
+            self._run_async(["disconnect"], 30)
 
         def on_status(self):
             self._run_async(["status"])

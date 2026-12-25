@@ -1150,6 +1150,10 @@ def _fake_sms_reader_modem(master: int, commands: list[str] | None = None):
             elif b'AT+CMGL="ALL"' in buf:
                 os.write(master, _CMGL_REPLY.encode())
                 buf = b""
+            elif b"AT+CMGD=" in buf:
+                note(buf)
+                os.write(master, b"\r\nOK\r\n")
+                buf = b""
             elif b"AT+CMGR=1" in buf:
                 os.write(master, _CMGR_REPLY.encode())
                 buf = b""
@@ -1379,3 +1383,135 @@ def test_compact_menu_routes_system_submenu(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "DJI 4G - SYSTEM" in out
     assert "Status output" in out
+
+
+# --------------------------------------------------------------------------- #
+# SMS delete and paged inbox
+# --------------------------------------------------------------------------- #
+
+
+def test_sms_page_slice():
+    messages = [mod.SmsMessage(i, "REC READ", "+601", "23/12/23", f"m{i}")
+                for i in range(10)]
+    page_messages, page, pages = mod.sms_page_slice(messages, 0)
+    assert [m.index for m in page_messages] == list(range(8))
+    assert (page, pages) == (0, 2)
+    page_messages, page, pages = mod.sms_page_slice(messages, 1)
+    assert [m.index for m in page_messages] == [8, 9]
+    assert (page, pages) == (1, 2)
+    _unused, page, _pages = mod.sms_page_slice(messages, 99)
+    assert page == 1
+
+
+def test_sms_inbox_line_is_compact():
+    message = mod.SmsMessage(12, "REC UNREAD", "+60169232909",
+                             "26/12/23,23:33:37+32", "x" * 100)
+    line = mod.sms_inbox_line(message)
+    assert len(line) <= 52
+    assert "12" in line
+    assert "+60169232909" in line
+
+
+def test_sms_delete_fake_modem(monkeypatch):
+    import os, pty
+    master, slave = pty.openpty()
+    port = os.ttyname(slave)
+    commands: list[str] = []
+    _fake_sms_reader_modem(master, commands)
+    monkeypatch.setattr(mod, "find_at_port", lambda *a, **k: port)
+    try:
+        ok, err = mod.sms_delete(1)
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert ok, err
+    assert any(command.startswith("AT+CMGD=1") for command in commands)
+    assert 'AT+CPMS="ME"' in commands
+    assert 'AT+CPMS="SR"' in commands
+
+
+def test_sms_inbox_prompt_pages_and_reads(monkeypatch, capsys):
+    messages = [mod.SmsMessage(i, "REC READ", f"+6010000{i:04d}",
+                               "23/12/23,22:00:00+32", f"body {i}")
+                for i in range(10)]
+    monkeypatch.setattr(mod, "fetch_sms_list",
+                        lambda unread=False: (True, messages, ""))
+    monkeypatch.setattr(mod, "fetch_sms_message",
+                        lambda index: (True, messages[0], ""))
+    monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
+    answers = iter(["n", "0", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert mod.sms_inbox_prompt() == 0
+    out = capsys.readouterr().out
+    assert "page 1/2" in out
+    assert "page 2/2" in out
+    assert "From: +60100000000" in out
+
+
+def test_sms_inbox_prompt_deletes(monkeypatch, capsys):
+    message = mod.SmsMessage(0, "REC READ", "+60100000000",
+                             "23/12/23,22:00:00+32", "hello")
+    replies = [(True, [message], ""), (True, [], "")]
+    monkeypatch.setattr(mod, "fetch_sms_list",
+                        lambda unread=False: replies.pop(0))
+    deleted = []
+    monkeypatch.setattr(
+        mod, "sms_delete",
+        lambda index: (deleted.append(index), (True, ""))[1])
+    monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
+    answers = iter(["d", "0", "yes"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert mod.sms_inbox_prompt() == 0
+    out = capsys.readouterr().out
+    assert deleted == [0]
+    assert "Deleted message #0" in out
+    assert "No SMS messages." in out
+
+
+def test_sms_cli_delete_requires_confirmation(monkeypatch, capsys):
+    class NotATty:
+        def isatty(self):
+            return False
+
+    monkeypatch.setattr(mod.sys, "stdin", NotATty())
+    assert mod.main(["sms", "delete", "1"]) == 2
+    captured = capsys.readouterr()
+    assert "Refusing to delete without confirmation" in (captured.out + captured.err)
+
+
+def test_sms_cli_delete_with_yes(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(
+        mod, "sms_delete",
+        lambda index: (calls.append(index), (True, ""))[1])
+    assert mod.main(["sms", "delete", "7", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert calls == [7]
+    assert "Deleted message #7." in out
+
+
+def test_sms_cli_delete_interactive_confirmation(monkeypatch, capsys):
+    class ATty:
+        def isatty(self):
+            return True
+
+    message = mod.SmsMessage(2, "REC READ", "+601", "23/12/23", "Body text")
+    monkeypatch.setattr(mod.sys, "stdin", ATty())
+    monkeypatch.setattr(mod, "fetch_sms_message", lambda index: (True, message, ""))
+    deleted = []
+    monkeypatch.setattr(
+        mod, "sms_delete",
+        lambda index: (deleted.append(index), (True, ""))[1])
+    answers = iter(["yes"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert mod.main(["sms", "delete", "2"]) == 0
+    out = capsys.readouterr().out
+    assert deleted == [2]
+    assert "Deleted message #2." in out
+
+
+def test_parser_sms_delete():
+    args = mod.build_parser().parse_args(["sms", "delete", "3", "--yes"])
+    assert args.action == "delete"
+    assert args.index == 3
+    assert args.yes is True

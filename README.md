@@ -15,7 +15,7 @@ dji4ghub.py
 ├── compact   single-key menu for the Cardputer Zero launcher (53x14 console)
 ├── apn       show / set / detect the APN
 ├── hotspot   share the 4G connection over Wi-Fi (NetworkManager shared mode)
-├── sms       list / read received SMS
+├── sms       list / read / delete received SMS
 └── ecm       switch the dongle into ECM mode (first-time setup)
 ```
 
@@ -27,7 +27,7 @@ dji4ghub.py
 
 - 📶 **Connect / Disconnect** the 4G connection (with optional default-route setup) *(CLI & GUI)*
 - 📊 **System menu** — Check Status, Device Info, Signal Strength and First-Time Setup grouped together *(CLI, compact & GUI)*
-- ✉️ **SMS menu** — **SMS Inbox** (read/list received messages) and **Send SMS** in the GUI, text and compact menus; the CLI also has `dji4ghub sms list` / `sms read`
+- ✉️ **SMS menu** — **SMS Inbox** (read/list/delete received messages; 8-per-page pager in the menus, scrollable list/body and Delete in the GUI) and **Send SMS**; the CLI also has `dji4ghub sms list` / `sms read` / `sms delete`
 - 🧪 **Built-in connectivity diagnostic** *(CLI only)*
 - ⚙️ **First-time ECM setup** — switches the dongle out of DJI's private USB mode into standard ECM mode so Linux can use it as a network adapter *(CLI & GUI)*
 - 🇲🇾 **CelcomDigi APN** — defaults to Malaysian CelcomDigi Gadget SIMs (`diginet`), overridable *(CLI & GUI)*
@@ -214,10 +214,13 @@ Sending uses **SMS → Send SMS** in the text, compact and GUI menus, which call
 dji4ghub sms list             # list all stored messages
 dji4ghub sms list --unread    # only unread ones
 dji4ghub sms read 1           # read message at index 1
+dji4ghub sms delete 1         # delete message at index 1 (asks for confirmation)
+dji4ghub sms delete 1 --yes   # scripted delete without a prompt
 ```
 
-- Text menu: **3) SMS → 1) SMS Inbox**; compact menu: **3 → 1**; GUI: **SMS → SMS Inbox** (message list, body view, Refresh). **Send SMS** is the second action in the same menu.
-- The inbox lists messages stored on the module/SIM; the CLI/menu `sms read INDEX` loads one with `AT+CMGR` (which marks it read). Delete old messages with AT (`AT+CMGD=<index>`) to free storage.
+- Text menu: **3) SMS → 1) SMS Inbox**; compact menu: **3 → 1**; GUI: **SMS → SMS Inbox** (message list, body view, Refresh, Delete). **Send SMS** is the second action in the same menu.
+- The text/compact inbox pages 8 messages at a time: `n` next page, `p` previous page, a message number to read it, `d` to delete one (with confirmation), and Enter to go back. The GUI's message list and body both have scrollbars, and the inbox has a Delete button for the selected message.
+- The CLI/menu `sms read INDEX` loads a message with `AT+CMGR` (which marks it read). Delete old messages with `dji4ghub sms delete INDEX` or the inbox's delete action; this frees SMS storage.
 - The reader uses the module's receive storage (the third `AT+CPMS` memory, typically `ME`) and restores the previous selection afterwards. This matters when the default read store (e.g. the SIM `SR` store) is full or unreadable and returns `+CMS ERROR: 350`: messages in `ME` can still be listed and read.
 - Bodies returned as UCS-2 hex (common for Chinese carrier messages) are decoded automatically into text.
 - The reader collects the response until the line goes quiet instead of stopping at the first `OK`, so message bodies containing `OK` or `ERROR` don't truncate the output.

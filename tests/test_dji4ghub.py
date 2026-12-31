@@ -1193,8 +1193,10 @@ def test_sms_reader_no_port(monkeypatch):
 
 
 def test_sms_send_prompt(monkeypatch, capsys):
-    answers = iter(["+60123456789", "hello"])
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    # The number still comes from input(); the body comes from read_multiline,
+    # which owns the terminal while it edits. Stub it rather than drive a tty.
+    monkeypatch.setattr("builtins.input", lambda prompt="": "+60123456789")
+    monkeypatch.setattr(mod, "read_multiline", lambda header, footer: "hello")
     calls = []
     monkeypatch.setattr(
         mod, "run_dji4g",
@@ -1205,6 +1207,36 @@ def test_sms_send_prompt(monkeypatch, capsys):
     assert calls == [(["sms", "send", "+60123456789", "hello"], 60)]
     assert "OK +CMGS: 5" in out
     assert "sms send +60123456789" in out
+
+
+def test_sms_send_prompt_handles_newlines_and_cancel(monkeypatch, capsys):
+    """A multi-line body reaches dji4g intact; a cancel sends nothing."""
+    monkeypatch.setattr("builtins.input", lambda prompt="": "+60123456789")
+    monkeypatch.setattr(mod, "read_multiline", lambda h, f: "line one\nline two")
+    calls = []
+    monkeypatch.setattr(
+        mod, "run_dji4g",
+        lambda args, **kw: (calls.append(args), mod.Result(0, "OK"))[1])
+    assert mod.sms_send_prompt() == 0
+    assert calls == [["sms", "send", "+60123456789", "line one\nline two"]]
+
+    calls.clear()
+    monkeypatch.setattr(mod, "read_multiline", lambda h, f: None)
+    assert mod.sms_send_prompt() == 0
+    assert calls == []
+    assert "nothing sent" in capsys.readouterr().out
+
+
+def test_sms_send_prompt_refuses_empty_body(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda prompt="": "+60123456789")
+    monkeypatch.setattr(mod, "read_multiline", lambda h, f: "   \n  ")
+    calls = []
+    monkeypatch.setattr(
+        mod, "run_dji4g",
+        lambda args, **kw: (calls.append(args), mod.Result(0, "OK"))[1])
+    assert mod.sms_send_prompt() == 0
+    assert calls == []
+    assert "Empty message" in capsys.readouterr().out
 
 
 def test_run_dji4g_default_and_override_timeouts(monkeypatch):

@@ -130,6 +130,11 @@ Submenus:
 
 ```
  SMS      1) SMS Inbox          2) Send SMS           9) Back
+
+**Message composer:** ENTER sends, **Ctrl+J** starts a new line, Esc cancels.
+The body is edited as a wrapped field that redraws on every key, so Backspace
+visibly climbs back through the lines. Ctrl+Enter cannot be used for send because
+a console delivers it as a plain ENTER.
  Hotspot  1) Hotspot (start/stop)   2) Hotspot (SSID/password)   9) Back
  System   1) Check Status       2) Device Info        3) Signal Strength
           4) First-Time Setup (ECM)   9) Back

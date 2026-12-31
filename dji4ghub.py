@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.1"
+__version__ = "2.11.2"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -766,13 +766,136 @@ def sms_inbox_prompt() -> int:
         redraw = True
 
 
+def _terminal_width(default: int = 40) -> int:
+    """Usable text width: terminal columns less a small margin. Never raises."""
+    try:
+        width = os.get_terminal_size().columns
+    except OSError:
+        width = default
+    return max(16, width - 2)
+
+
+def _wrap_for_display(text: str, width: int) -> list[str]:
+    """Split `text` into display lines of at most `width` characters.
+
+    This mirrors what the terminal does when it wraps a long line, and it is
+    recomputed after every key so the editor can redraw the whole field.
+    """
+    lines: list[str] = []
+    for i in range(0, max(1, len(text)), width):
+        lines.append(text[i:i + width])
+    return lines or [""]
+
+
+def read_multiline(header: str, footer: str) -> str | None:
+    """Edit one message body on a real terminal. None means cancelled.
+
+    Why this exists: the composer used to call input(), which is a single
+    logical line. The terminal wraps it for display, but the editor has no
+    concept of lines, so Backspace at the end of a wrapped line redrew only the
+    last visual row and looked like it could not climb back up. Holding the
+    buffer and redrawing the whole field on every key makes that behaviour
+    literal: the field shrinks, lines re-flow, and the cursor visibly returns.
+
+    Keys: printable characters insert, Backspace deletes, ENTER sends, Ctrl+J
+    (LF) inserts a new line, Esc cancels.
+
+    ENTER sends rather than inserts because it is the primary action and the
+    console cannot tell Ctrl+Enter from Enter - both arrive as CR in raw mode,
+    so a "send" binding there would be unreachable. Ctrl+J is unambiguous: the
+    J key is 0x0A by definition, whatever the terminal or keymap does.
+    """
+    if not sys.stdin.isatty():
+        # A pipe gets the old behaviour, so scripts and tests still work.
+        lines = []
+        for raw in sys.stdin:
+            raw = raw.rstrip("\n")
+            if raw == "." or raw.lower() == "\x04":
+                break
+            lines.append(raw)
+        return "\n".join(lines) if lines else ""
+
+    import select as _select
+    import tty
+
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    text = ""
+    width = _terminal_width()
+
+    def draw() -> None:
+        cols = _terminal_width() + 2
+        rows_needed = len(_wrap_for_display(text, width))
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.write(header + "\n")
+        shown = _wrap_for_display(text, width)
+        for line in shown:
+            sys.stdout.write(line + "\n")
+        sys.stdout.write("\033[%d;%dH" % (len(shown) + 2, len(shown[-1]) + 1))
+        sys.stdout.write(footer + "\n")
+        sys.stdout.write(f"  ({len(text)} chars, {rows_needed} line(s))")
+        # Put the cursor back on the editing point, after the footer was printed.
+        sys.stdout.write("\033[%d;%dH" % (len(shown) + 2, len(shown[-1]) + 1))
+        sys.stdout.flush()
+
+    try:
+        tty.setraw(fd)
+        draw()
+        while True:
+            ch = os.read(fd, 1).decode("utf-8", "replace")
+            if ch == "\x1b":
+                # ESC, or an escape sequence: consume the rest of a sequence so
+                # an arrow key does not insert a stray character.
+                ready, _, _ = _select.select([fd], [], [], 0.05)
+                if ready:
+                    while _select.select([fd], [], [], 0.01)[0]:
+                        os.read(fd, 1)
+                draw()
+                return None
+            if ch == "\r":
+                # ENTER: send. CR is what a console and a pty both deliver.
+                return text
+            if ch == "\n":
+                # Ctrl+J: a new line. Only 0x0A reaches here, so this cannot be
+                # confused with ENTER the way Ctrl+Enter can.
+                text += "\n"
+                draw()
+                continue
+            if ch in ("\x7f", "\b"):
+                text = text[:-1]
+                draw()
+                continue
+            if ch == "\x03":
+                return None
+            if ch == "\x1a":
+                continue
+            if len(ch) == 1 and (ch.isprintable() or ch == "\t"):
+                text += ch
+                draw()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
 def sms_send_prompt() -> int:
-    """Prompt for a recipient and message, send via dji4g, print the result."""
+    """Ask for a recipient and body, then send via the modem. Returns status."""
     try:
         number = input("Enter recipient phone number (e.g., +60123456789): ").strip()
-        message = input("Enter message text: ")
     except (EOFError, KeyboardInterrupt):
         print()
+        return 0
+    if not number:
+        print("No number entered; nothing sent.")
+        return 0
+    print("Enter message text. ENTER sends, Ctrl+J starts a new line, Esc cancels.")
+    message = read_multiline("Message text:",
+                             "ENTER=send  Ctrl+J=newline  Esc=cancel")
+    if message is None:
+        print("Cancelled; nothing sent.")
+        return 0
+    if not message.strip():
+        print("Empty message; nothing sent.")
         return 0
     print(f"--- Executing: sudo dji4g sms send {number} ---")
     result = run_dji4g(["sms", "send", number, message], timeout=60)

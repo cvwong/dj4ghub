@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.4"
+__version__ = "2.11.5"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -825,20 +825,25 @@ def read_multiline(header: str, footer: str,
     width = _terminal_width()
 
     def draw() -> None:
-        cols = _terminal_width() + 2
         rows_needed = len(_wrap_for_display(text, width))
         sys.stdout.write("\033[2J\033[H")
         sys.stdout.write(header + "\n")
         shown = _wrap_for_display(text, width)
         for line in shown:
             sys.stdout.write(line + "\n")
-        sys.stdout.write("\033[%d;%dH" % (len(shown) + 2, len(shown[-1]) + 1))
+        # Column 1 for the footer and the counter. Writing them at the edit
+        # column made them slide right as the user typed: the previous version
+        # moved the cursor to the end of the text first, then wrote the footer
+        # from there, so every new character pushed the hint one column over.
+        sys.stdout.write("\033[%d;1H" % (len(shown) + 2))
         sys.stdout.write(footer + "\n")
         if multiline:
             sys.stdout.write(f"  ({len(text)} chars, {rows_needed} line(s))")
         else:
             sys.stdout.write(f"  ({len(text)} chars)")
-        # Put the cursor back on the editing point, after the footer was printed.
+        sys.stdout.write("\n")
+        # Now park the cursor on the editing point: the row after the last text
+        # line, one column past its content.
         sys.stdout.write("\033[%d;%dH" % (len(shown) + 2, len(shown[-1]) + 1))
         sys.stdout.flush()
 

@@ -1605,3 +1605,78 @@ def test_parser_sms_delete():
     assert args.action == "delete"
     assert args.index == 3
     assert args.yes is True
+
+
+def test_read_multiline_keeps_the_footer_at_column_one():
+    """Regression: the hint used to slide right as the user typed.
+
+    draw() moved the cursor to the end of the text and then wrote the footer
+    from there, so every new character pushed "ENTER=..." one column right. It
+    now parks the cursor at column 1 for the footer and only afterwards moves
+    it to the edit point. Drives a real pty, because this is a drawing bug.
+    """
+    import os as _os
+    import pty as _pty
+    import re as _re
+    import select as _select
+    import struct as _struct
+    import fcntl as _fcntl
+    import termios as _termios
+    import time as _time
+
+    here = _os.path.dirname(_os.path.abspath(__file__))
+    driver = _os.path.join(here, "_layout_driver.py")
+    module = _os.path.join(here, "..", "dji4ghub.py")
+    with open(driver, "w") as handle:
+        handle.write(
+            "import sys, importlib.util\n"
+            "spec = importlib.util.spec_from_file_location('dji4ghub', %r)\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['dji4ghub'] = m\n"
+            "spec.loader.exec_module(m)\n"
+            "m.read_multiline('Recipient phone number:',"
+            " 'ENTER=next  Esc=cancel', multiline=False)\n" % module)
+
+    pid, fd = _pty.fork()
+    if pid == 0:
+        import tty
+        tty.setcbreak(0)
+        _os.execvpe("python3", ["python3", driver],
+                    dict(_os.environ, TERM="linux"))
+    _fcntl.ioctl(fd, _termios.TIOCSWINSZ, _struct.pack("HHHH", 14, 50, 0, 0))
+
+    def settle(seconds=0.3):
+        end = _time.time() + seconds
+        buf = b""
+        while _time.time() < end:
+            if _select.select([fd], [], [], 0.03)[0]:
+                try:
+                    buf += _os.read(fd, 65536)
+                except OSError:
+                    break
+        return buf
+
+    try:
+        settle(0.6)
+        for _ in range(12):
+            _os.write(fd, b"9")
+            _time.sleep(0.02)
+        _time.sleep(0.2)
+        raw = settle()
+        # The bug is in the cursor move, not the text: the footer is always
+        # written in full, but the escape before it used to jump to the end of
+        # the typed number, so the hint appeared one column further right per
+        # character. Assert the escape immediately preceding the hint puts the
+        # cursor at column 1.
+        matches = _re.findall(rb"\x1b\[(\d+);(\d+)H.?ENTER=next", raw)
+        assert matches, "no positioned footer write found in %r" % raw[-200:]
+        assert all(col == b"1" for _row, col in matches), \
+            "footer is positioned past column 1: %r" % matches
+    finally:
+        _os.kill(pid, 15)
+        try:
+            _os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        if _os.path.exists(driver):
+            _os.unlink(driver)

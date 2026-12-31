@@ -1229,7 +1229,7 @@ def test_sms_send_prompt_tty_uses_the_field_for_both_steps(monkeypatch, capsys):
     # The number is edited as a single-line field with its own key hint; the
     # body as a multi-line one.
     assert seen == [("Recipient phone number:", "ENTER=next  Esc=cancel", False),
-                    ("Message text:", "ENTER=send  Ctrl+J=newline  Esc=cancel", True)]
+                    ("Message text:", "ENTER=send  F2=newline  Esc=cancel", True)]
     assert calls == [(["sms", "send", "+60123456789", "hello"], 60)]
 
 

@@ -133,8 +133,9 @@ Submenus:
 
 **SMS composer:** both the number and the message are edited as redrawing fields
 that echo every key and show their own key line. Number: **ENTER** advances,
-Esc cancels. Message: **ENTER** sends, **Ctrl+J** starts a new line, Esc cancels.
-Ctrl+Enter cannot be used because a console delivers it as a plain ENTER.
+Esc cancels. Message: **ENTER** sends, **F2** starts a new line, Esc cancels.
+ENTER is accepted as either CR or LF, because the panel driver, an SSH pty and a
+raw-mode console do not agree on which byte Enter is.
 The body is edited as a wrapped field that redraws on every key, so Backspace
 visibly climbs back through the lines. Ctrl+Enter cannot be used for send because
 a console delivers it as a plain ENTER.

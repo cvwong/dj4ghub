@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.3"
+__version__ = "2.11.4"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -798,15 +798,13 @@ def read_multiline(header: str, footer: str,
     buffer and redrawing the whole field on every key makes that behaviour
     literal: the field shrinks, lines re-flow, and the cursor visibly returns.
 
-    Keys: printable characters insert, Backspace deletes, ENTER advances,
-    Esc cancels. With multiline=True, Ctrl+J (LF) inserts a new line and ENTER
-    submits the whole message; with multiline=False the field is a single line
-    and ENTER simply accepts it.
+    Keys: printable characters insert, Backspace deletes, ENTER accepts,
+    Esc cancels, and F2 inserts a newline in multiline mode.
 
-    ENTER is the accept key rather than Ctrl+Enter because a console delivers
-    Ctrl+Enter as a plain CR, indistinguishable from Enter, so an accept bound
-    there would be unreachable. Ctrl+J is unambiguous: 0x0A by definition,
-    whatever the terminal or keymap does.
+    ENTER accepts rather than inserts because it must work: the panel driver,
+    an SSH pty and a raw-mode console do not agree on whether Enter is CR or
+    LF, and accepting only one of them was the bug this replaced. A newline is
+    therefore F2, which is unambiguous everywhere.
     """
     if not sys.stdin.isatty():
         # A pipe gets the old behaviour, so scripts and tests still work.
@@ -850,23 +848,30 @@ def read_multiline(header: str, footer: str,
         while True:
             ch = os.read(fd, 1).decode("utf-8", "replace")
             if ch == "\x1b":
-                # ESC, or an escape sequence: consume the rest of a sequence so
-                # an arrow key does not insert a stray character.
+                # ESC, or an escape sequence. Read the whole sequence before
+                # deciding: F2 arrives as ESC O Q or ESC [ 1 2 ~, and both must
+                # not be mistaken for a cancel or insert a stray character.
+                seq = ""
                 ready, _, _ = _select.select([fd], [], [], 0.05)
-                if ready:
-                    while _select.select([fd], [], [], 0.01)[0]:
-                        os.read(fd, 1)
+                while ready and len(seq) < 6:
+                    seq += os.read(fd, 1).decode("utf-8", "replace")
+                    ready, _, _ = _select.select([fd], [], [], 0.01)
+                if multiline and seq in ("OQ", "[12~"):
+                    text += "\n"
+                    draw()
+                    continue
                 draw()
                 return None
-            if ch == "\r":
-                # ENTER: accept. CR is what a console and a pty both deliver.
+            if ch in ("\r", "\n"):
+                # ENTER accepts in both modes, whichever byte it arrives as.
+                # Raw mode does not translate CR to NL, but the panel driver,
+                # an SSH pty and Ctrl+J all differ: accepting only "\r" left
+                # the field silently ignoring an LF, which is exactly "Enter
+                # does nothing". In multiline mode Ctrl+J would have inserted a
+                # newline, so it is spelled out on the hint line instead; the
+                # body is short enough that a single ENTER is the better
+                # trade: a send key that always works beats a newline key.
                 return text
-            if ch == "\n" and multiline:
-                # Ctrl+J: a new line. Only 0x0A reaches here, so this cannot be
-                # confused with ENTER the way Ctrl+Enter can.
-                text += "\n"
-                draw()
-                continue
             if ch in ("\x7f", "\b"):
                 text = text[:-1]
                 draw()
@@ -899,7 +904,7 @@ def sms_send_prompt() -> int:
             print("Cancelled; nothing sent.")
             return 0
         message = read_multiline(
-            "Message text:", "ENTER=send  Ctrl+J=newline  Esc=cancel")
+            "Message text:", "ENTER=send  F2=newline  Esc=cancel")
         if message is None:
             print("Cancelled; nothing sent.")
             return 0

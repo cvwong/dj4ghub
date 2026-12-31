@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.6"
+__version__ = "2.11.7"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -791,12 +791,19 @@ def _terminal_width(default: int = 40) -> int:
 def _wrap_for_display(text: str, width: int) -> list[str]:
     """Split `text` into display lines of at most `width` characters.
 
-    This mirrors what the terminal does when it wraps a long line, and it is
-    recomputed after every key so the editor can redraw the whole field.
+    Explicit newlines are honoured before width wrapping: slicing by character
+    count alone treated "a\nb" as one 3-character line, so the line count read
+    1 and the editor drew both words on one row. Hard-wrapped segments then
+    break at `width`, which is what the terminal does to a long line.
     """
+    width = max(1, width)
     lines: list[str] = []
-    for i in range(0, max(1, len(text)), width):
-        lines.append(text[i:i + width])
+    for paragraph in text.split("\n"):
+        if not paragraph:
+            lines.append("")
+            continue
+        for i in range(0, len(paragraph), width):
+            lines.append(paragraph[i:i + width])
     return lines or [""]
 
 

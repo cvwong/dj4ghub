@@ -1747,3 +1747,20 @@ def test_read_multiline_hides_the_cursor_while_editing():
             pass
         if _os.path.exists(driver):
             _os.unlink(driver)
+
+
+def test_wrap_for_display_honours_explicit_newlines():
+    """Regression: 'a\\nb' was one display line, so the count read 1.
+
+    Slicing by character count alone ignored the newline, which drew both words
+    on one row and made the "(N line(s))" counter lie.
+    """
+    assert mod._wrap_for_display("a\nb", 49) == ["a", "b"]
+    assert mod._wrap_for_display("a\n\nb", 49) == ["a", "", "b"]
+    assert mod._wrap_for_display("", 49) == [""]
+    # A long segment still wraps at the width, and the newline then starts its
+    # own line.
+    wrapped = mod._wrap_for_display("x" * 60 + "\ny", 49)
+    assert wrapped[0] == "x" * 49
+    assert wrapped[1] == "x" * 11
+    assert wrapped[2] == "y"

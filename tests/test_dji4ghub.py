@@ -1192,16 +1192,20 @@ def test_sms_reader_no_port(monkeypatch):
     assert "No AT port" in err
 
 
-def test_sms_send_prompt(monkeypatch, capsys):
-    # The number still comes from input(); the body comes from read_multiline,
-    # which owns the terminal while it edits. Stub it rather than drive a tty.
-    monkeypatch.setattr("builtins.input", lambda prompt="": "+60123456789")
-    monkeypatch.setattr(mod, "read_multiline", lambda header, footer: "hello")
-    calls = []
+def _stub_send(monkeypatch, calls, reply="OK +CMGS: 5"):
     monkeypatch.setattr(
         mod, "run_dji4g",
         lambda args, **kw: (calls.append((args, kw.get("timeout"))),
-                            mod.Result(0, "OK +CMGS: 5"))[1])
+                            mod.Result(0, reply))[1])
+
+
+def test_sms_send_prompt_pipe_path(monkeypatch, capsys):
+    """A piped caller keeps the line-based path: number then body."""
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: False)
+    answers = iter(["+60123456789", "hello"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    calls = []
+    _stub_send(monkeypatch, calls)
     assert mod.sms_send_prompt() == 0
     out = capsys.readouterr().out
     assert calls == [(["sms", "send", "+60123456789", "hello"], 60)]
@@ -1209,31 +1213,82 @@ def test_sms_send_prompt(monkeypatch, capsys):
     assert "sms send +60123456789" in out
 
 
-def test_sms_send_prompt_handles_newlines_and_cancel(monkeypatch, capsys):
-    """A multi-line body reaches dji4g intact; a cancel sends nothing."""
-    monkeypatch.setattr("builtins.input", lambda prompt="": "+60123456789")
-    monkeypatch.setattr(mod, "read_multiline", lambda h, f: "line one\nline two")
-    calls = []
-    monkeypatch.setattr(
-        mod, "run_dji4g",
-        lambda args, **kw: (calls.append(args), mod.Result(0, "OK"))[1])
-    assert mod.sms_send_prompt() == 0
-    assert calls == [["sms", "send", "+60123456789", "line one\nline two"]]
+def test_sms_send_prompt_tty_uses_the_field_for_both_steps(monkeypatch, capsys):
+    """On a terminal both the number and the body come from read_multiline."""
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
+    seen = []
 
-    calls.clear()
-    monkeypatch.setattr(mod, "read_multiline", lambda h, f: None)
+    def fake_field(header, footer, multiline=True):
+        seen.append((header, footer, multiline))
+        return "+60123456789" if not multiline else "hello"
+
+    monkeypatch.setattr(mod, "read_multiline", fake_field)
+    calls = []
+    _stub_send(monkeypatch, calls)
+    assert mod.sms_send_prompt() == 0
+    # The number is edited as a single-line field with its own key hint; the
+    # body as a multi-line one.
+    assert seen == [("Recipient phone number:", "ENTER=next  Esc=cancel", False),
+                    ("Message text:", "ENTER=send  Ctrl+J=newline  Esc=cancel", True)]
+    assert calls == [(["sms", "send", "+60123456789", "hello"], 60)]
+
+
+def test_sms_send_prompt_multiline_body_reaches_dji4g(monkeypatch, capsys):
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        mod, "read_multiline",
+        lambda h, f, multiline=True: "+601" if not multiline else "line one\nline two")
+    calls = []
+    _stub_send(monkeypatch, calls, reply="OK")
+    assert mod.sms_send_prompt() == 0
+    assert calls == [(["sms", "send", "+601", "line one\nline two"], 60)]
+
+
+def test_sms_send_prompt_cancel_at_number_sends_nothing(monkeypatch, capsys):
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
+    # Esc at the number field returns None; the body field must never be asked.
+    asked = []
+    monkeypatch.setattr(mod, "read_multiline",
+                        lambda h, f, multiline=True: (asked.append(multiline), None)[1])
+    calls = []
+    _stub_send(monkeypatch, calls)
+    assert mod.sms_send_prompt() == 0
+    assert asked == [False]
+    assert calls == []
+    assert "nothing sent" in capsys.readouterr().out
+
+
+def test_sms_send_prompt_cancel_at_body_sends_nothing(monkeypatch, capsys):
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        mod, "read_multiline",
+        lambda h, f, multiline=True: "+601" if not multiline else None)
+    calls = []
+    _stub_send(monkeypatch, calls)
     assert mod.sms_send_prompt() == 0
     assert calls == []
     assert "nothing sent" in capsys.readouterr().out
 
 
-def test_sms_send_prompt_refuses_empty_body(monkeypatch, capsys):
-    monkeypatch.setattr("builtins.input", lambda prompt="": "+60123456789")
-    monkeypatch.setattr(mod, "read_multiline", lambda h, f: "   \n  ")
-    calls = []
+def test_sms_send_prompt_refuses_empty_number(monkeypatch, capsys):
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(
-        mod, "run_dji4g",
-        lambda args, **kw: (calls.append(args), mod.Result(0, "OK"))[1])
+        mod, "read_multiline",
+        lambda h, f, multiline=True: "   " if not multiline else "hello")
+    calls = []
+    _stub_send(monkeypatch, calls)
+    assert mod.sms_send_prompt() == 0
+    assert calls == []
+    assert "No number entered" in capsys.readouterr().out
+
+
+def test_sms_send_prompt_refuses_empty_body(monkeypatch, capsys):
+    monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(
+        mod, "read_multiline",
+        lambda h, f, multiline=True: "+601" if not multiline else "   \n  ")
+    calls = []
+    _stub_send(monkeypatch, calls)
     assert mod.sms_send_prompt() == 0
     assert calls == []
     assert "Empty message" in capsys.readouterr().out

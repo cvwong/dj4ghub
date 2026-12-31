@@ -131,7 +131,10 @@ Submenus:
 ```
  SMS      1) SMS Inbox          2) Send SMS           9) Back
 
-**Message composer:** ENTER sends, **Ctrl+J** starts a new line, Esc cancels.
+**SMS composer:** both the number and the message are edited as redrawing fields
+that echo every key and show their own key line. Number: **ENTER** advances,
+Esc cancels. Message: **ENTER** sends, **Ctrl+J** starts a new line, Esc cancels.
+Ctrl+Enter cannot be used because a console delivers it as a plain ENTER.
 The body is edited as a wrapped field that redraws on every key, so Backspace
 visibly climbs back through the lines. Ctrl+Enter cannot be used for send because
 a console delivers it as a plain ENTER.

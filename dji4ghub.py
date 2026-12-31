@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.2"
+__version__ = "2.11.3"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -787,7 +787,8 @@ def _wrap_for_display(text: str, width: int) -> list[str]:
     return lines or [""]
 
 
-def read_multiline(header: str, footer: str) -> str | None:
+def read_multiline(header: str, footer: str,
+                   multiline: bool = True) -> str | None:
     """Edit one message body on a real terminal. None means cancelled.
 
     Why this exists: the composer used to call input(), which is a single
@@ -797,13 +798,15 @@ def read_multiline(header: str, footer: str) -> str | None:
     buffer and redrawing the whole field on every key makes that behaviour
     literal: the field shrinks, lines re-flow, and the cursor visibly returns.
 
-    Keys: printable characters insert, Backspace deletes, ENTER sends, Ctrl+J
-    (LF) inserts a new line, Esc cancels.
+    Keys: printable characters insert, Backspace deletes, ENTER advances,
+    Esc cancels. With multiline=True, Ctrl+J (LF) inserts a new line and ENTER
+    submits the whole message; with multiline=False the field is a single line
+    and ENTER simply accepts it.
 
-    ENTER sends rather than inserts because it is the primary action and the
-    console cannot tell Ctrl+Enter from Enter - both arrive as CR in raw mode,
-    so a "send" binding there would be unreachable. Ctrl+J is unambiguous: the
-    J key is 0x0A by definition, whatever the terminal or keymap does.
+    ENTER is the accept key rather than Ctrl+Enter because a console delivers
+    Ctrl+Enter as a plain CR, indistinguishable from Enter, so an accept bound
+    there would be unreachable. Ctrl+J is unambiguous: 0x0A by definition,
+    whatever the terminal or keymap does.
     """
     if not sys.stdin.isatty():
         # A pipe gets the old behaviour, so scripts and tests still work.
@@ -833,7 +836,10 @@ def read_multiline(header: str, footer: str) -> str | None:
             sys.stdout.write(line + "\n")
         sys.stdout.write("\033[%d;%dH" % (len(shown) + 2, len(shown[-1]) + 1))
         sys.stdout.write(footer + "\n")
-        sys.stdout.write(f"  ({len(text)} chars, {rows_needed} line(s))")
+        if multiline:
+            sys.stdout.write(f"  ({len(text)} chars, {rows_needed} line(s))")
+        else:
+            sys.stdout.write(f"  ({len(text)} chars)")
         # Put the cursor back on the editing point, after the footer was printed.
         sys.stdout.write("\033[%d;%dH" % (len(shown) + 2, len(shown[-1]) + 1))
         sys.stdout.flush()
@@ -853,9 +859,9 @@ def read_multiline(header: str, footer: str) -> str | None:
                 draw()
                 return None
             if ch == "\r":
-                # ENTER: send. CR is what a console and a pty both deliver.
+                # ENTER: accept. CR is what a console and a pty both deliver.
                 return text
-            if ch == "\n":
+            if ch == "\n" and multiline:
                 # Ctrl+J: a new line. Only 0x0A reaches here, so this cannot be
                 # confused with ENTER the way Ctrl+Enter can.
                 text += "\n"
@@ -879,24 +885,41 @@ def read_multiline(header: str, footer: str) -> str | None:
 
 
 def sms_send_prompt() -> int:
-    """Ask for a recipient and body, then send via the modem. Returns status."""
-    try:
-        number = input("Enter recipient phone number (e.g., +60123456789): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return 0
+    """Ask for a recipient and body, then send via the modem. Returns status.
+
+    Both steps use the same redrawing field. The number used to be a plain
+    input() with a 49-column prompt that wrapped on a 53-column panel, leaving
+    the cursor at the top-right edge where it read as a stuck screen with no
+    hint about which key advances. The field shows its own key line instead.
+    """
+    if sys.stdin.isatty():
+        number = read_multiline(
+            "Recipient phone number:", "ENTER=next  Esc=cancel", multiline=False)
+        if number is None:
+            print("Cancelled; nothing sent.")
+            return 0
+        message = read_multiline(
+            "Message text:", "ENTER=send  Ctrl+J=newline  Esc=cancel")
+        if message is None:
+            print("Cancelled; nothing sent.")
+            return 0
+    else:
+        # Pipes keep a line-based path so scripts and tests still work.
+        try:
+            number = input("Enter recipient phone number (e.g., +60123456789): ")
+            message = input("Enter message text: ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+
+    number = (number or "").strip()
     if not number:
         print("No number entered; nothing sent.")
         return 0
-    print("Enter message text. ENTER sends, Ctrl+J starts a new line, Esc cancels.")
-    message = read_multiline("Message text:",
-                             "ENTER=send  Ctrl+J=newline  Esc=cancel")
-    if message is None:
-        print("Cancelled; nothing sent.")
-        return 0
-    if not message.strip():
+    if not (message or "").strip():
         print("Empty message; nothing sent.")
         return 0
+
     print(f"--- Executing: sudo dji4g sms send {number} ---")
     result = run_dji4g(["sms", "send", number, message], timeout=60)
     print(result.out.strip() or "(no output)")

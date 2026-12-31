@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.5"
+__version__ = "2.11.6"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -766,6 +766,19 @@ def sms_inbox_prompt() -> int:
         redraw = True
 
 
+# Escape sequences that mean F2, per terminal family. The Linux console is the
+# one that matters here (the panel runs TERM=linux): F2 is ESC [ [ B there, not
+# the xterm ESC O Q or the rxvt ESC [ 1 2 ~. Matching only the latter two made
+# Fn+2 fall through to "ESC cancels", which closed the composer and returned to
+# the menu. F1 is [[A, so [[B is unambiguously F2.
+NEWLINE_SEQUENCES = (
+    "[[B",     # Linux console (TERM=linux) - the panel, and tty2
+    "OQ",      # xterm / PuTTY / most emulators, application cursor mode
+    "[12~",    # rxvt, and xterm in normal cursor mode
+    "O1Q",     # some terminfo variants
+)
+
+
 def _terminal_width(default: int = 40) -> int:
     """Usable text width: terminal columns less a small margin. Never raises."""
     try:
@@ -799,7 +812,9 @@ def read_multiline(header: str, footer: str,
     literal: the field shrinks, lines re-flow, and the cursor visibly returns.
 
     Keys: printable characters insert, Backspace deletes, ENTER accepts,
-    Esc cancels, and F2 inserts a newline in multiline mode.
+    Esc cancels, and F2 inserts a newline in multiline mode. F2 is recognised
+    in all four escape forms list under NEWLINE_SEQUENCES, because the panel
+    runs TERM=linux where it is ESC [ [ B.
 
     ENTER accepts rather than inserts because it must work: the panel driver,
     an SSH pty and a raw-mode console do not agree on whether Enter is CR or
@@ -847,6 +862,12 @@ def read_multiline(header: str, footer: str,
         sys.stdout.write("\033[%d;%dH" % (len(shown) + 2, len(shown[-1]) + 1))
         sys.stdout.flush()
 
+    # Hide the hardware cursor while editing. It blinks at the insert point, and
+    # on a 53-column panel that blink sits directly against the hint line and
+    # reads as noise; the field repaints on every key, so the cursor adds
+    # nothing. Restored in the finally block.
+    sys.stdout.write("\033[?25l")
+    sys.stdout.flush()
     try:
         tty.setraw(fd)
         draw()
@@ -861,7 +882,7 @@ def read_multiline(header: str, footer: str,
                 while ready and len(seq) < 6:
                     seq += os.read(fd, 1).decode("utf-8", "replace")
                     ready, _, _ = _select.select([fd], [], [], 0.01)
-                if multiline and seq in ("OQ", "[12~"):
+                if multiline and seq in NEWLINE_SEQUENCES:
                     text += "\n"
                     draw()
                     continue
@@ -890,6 +911,7 @@ def read_multiline(header: str, footer: str,
                 draw()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write("\033[?25h")   # bring the cursor back
         sys.stdout.write("\n")
         sys.stdout.flush()
 

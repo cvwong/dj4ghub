@@ -133,7 +133,9 @@ Submenus:
 
 **SMS composer:** both the number and the message are edited as redrawing fields
 that echo every key and show their own key line. Number: **ENTER** advances,
-Esc cancels. Message: **ENTER** sends, **F2** starts a new line, Esc cancels.
+Esc cancels. Message: **ENTER** sends, **F2** starts a new line, Esc cancels. F2 is
+recognised as ESC [ [ B (Linux console), ESC O Q (xterm) and ESC [ 1 2 ~
+(rxvt), so Fn+2 works on the panel rather than cancelling.
 ENTER is accepted as either CR or LF, because the panel driver, an SSH pty and a
 raw-mode console do not agree on which byte Enter is.
 The body is edited as a wrapped field that redraws on every key, so Backspace

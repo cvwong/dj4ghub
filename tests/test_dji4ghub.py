@@ -1680,3 +1680,70 @@ def test_read_multiline_keeps_the_footer_at_column_one():
             pass
         if _os.path.exists(driver):
             _os.unlink(driver)
+
+
+def test_newline_sequences_cover_every_terminal_family():
+    """The panel runs TERM=linux, where F2 is ESC [ [ B.
+
+    Matching only the xterm forms made Fn+2 fall through to the ESC branch and
+    cancel the composer, which read as "F2 sends me back to the menu".
+    """
+    assert "[[B" in mod.NEWLINE_SEQUENCES      # Linux console
+    assert "OQ" in mod.NEWLINE_SEQUENCES       # xterm
+    assert "[12~" in mod.NEWLINE_SEQUENCES     # rxvt
+    # F1 is [[A, so [[B cannot be confused with another console function key.
+    assert "[[A" not in mod.NEWLINE_SEQUENCES
+
+
+def test_read_multiline_hides_the_cursor_while_editing():
+    """A blinking cursor against the hint line is noise; restore it on exit."""
+    import os as _os
+    import pty as _pty
+    import select as _select
+    import struct as _struct
+    import fcntl as _fcntl
+    import termios as _termios
+    import time as _time
+
+    here = _os.path.dirname(_os.path.abspath(__file__))
+    driver = _os.path.join(here, "_cursor_driver.py")
+    with open(driver, "w") as handle:
+        handle.write(
+            "import sys, importlib.util\n"
+            "spec = importlib.util.spec_from_file_location('dji4ghub', %r)\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['dji4ghub'] = m\n"
+            "spec.loader.exec_module(m)\n"
+            "m.read_multiline('t', 'f')\n"
+            % _os.path.join(here, "..", "dji4ghub.py"))
+    pid, fd = _pty.fork()
+    if pid == 0:
+        import tty
+        tty.setcbreak(0)
+        _os.execvpe("python3", ["python3", driver],
+                    dict(_os.environ, TERM="linux"))
+    _fcntl.ioctl(fd, _termios.TIOCSWINSZ, _struct.pack("HHHH", 14, 50, 0, 0))
+    try:
+        _time.sleep(0.5)
+        _os.write(fd, b"a")
+        _time.sleep(0.1)
+        _os.write(fd, b"\x1b")     # cancel
+        _time.sleep(0.5)
+        buf = b""
+        end = _time.time() + 0.6
+        while _time.time() < end:
+            if _select.select([fd], [], [], 0.05)[0]:
+                try:
+                    buf += _os.read(fd, 65536)
+                except OSError:
+                    break
+        assert b"\x1b[?25l" in buf, "cursor was not hidden during editing"
+        assert b"\x1b[?25h" in buf, "cursor was not restored on exit"
+    finally:
+        _os.kill(pid, 15)
+        try:
+            _os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        if _os.path.exists(driver):
+            _os.unlink(driver)

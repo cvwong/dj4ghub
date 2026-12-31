@@ -1318,7 +1318,8 @@ def test_text_menu_diagnostic_uses_the_diagnostic_timeout(monkeypatch):
     monkeypatch.setattr(mod, "dji4g_installed", lambda: True)
     monkeypatch.setattr(mod, "_usb_mode_state", lambda: None)
     monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
-    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("7\n9\n"))
+    # Diagnostic is 6 and Exit is 8 in the renumbered text menu.
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("6\n"))
     captured = []
     monkeypatch.setattr(
         mod, "run_dji4g",
@@ -1334,7 +1335,9 @@ def test_compact_menu_diagnostic_uses_the_diagnostic_timeout(monkeypatch):
     monkeypatch.setattr(mod, "dongle_summary", lambda: "Dongle: connected")
     monkeypatch.setattr(mod, "hotspot_short", lambda: "off")
     monkeypatch.setattr(mod, "wait_key", lambda *a, **k: None)
-    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("7\n9\n"))
+    # Diagnostic moved from 7 to 6 when the card was renumbered 1-8; 8 then
+    # leaves, so the second keystroke is the Back row's own key.
+    monkeypatch.setattr(mod.sys, "stdin", io.StringIO("6\n8\n"))
     captured = []
     monkeypatch.setattr(
         mod, "run_dji4g",

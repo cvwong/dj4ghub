@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.0"
+__version__ = "2.11.1"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -2006,7 +2006,7 @@ _C_BLUE = "\033[34m"
 _C_CYAN = "\033[1;36m"
 _C_YELLOW = "\033[1;33m"
 _C_WHITE = "\033[1;37m"
-_C_DIM = "\033[90m"
+_C_DIM = "\033[96m"
 _C_RESET = "\033[0m"
 
 
@@ -2063,15 +2063,18 @@ def render_compact_screen(apn: str, summary: str,
     inner = CARD_INNER
     hline = "\u2550" * inner
     lines = _compact_header("DJI 4G DONGLE", summary)
-    left = [
-        ("1", "Connect"), ("3", "SMS"), ("5", "System"),
-        ("8", f"Set APN ({apn})"),
+    # Keys read 1-8 in order: consecutive pairs down each row, so scanning
+    # left-to-right and then down gives 1,2,3,4,5,6,7,8. The old card paired
+    # 1,3,5,8 against 2,4,7,9, which put 5 beside 7 and left 6 unused, so the
+    # numbers looked out of sequence. Back moved from 9 to 8 to complete the
+    # run; 9 and 0 still leave, as aliases (see the key check below).
+    rows = [
+        (("1", "Connect"), ("2", "Disconnect")),
+        (("3", "SMS"), ("4", "Hotspot")),
+        (("5", "System"), ("6", "Diagnostic")),
+        (("7", f"Set APN ({apn})"), ("8", "Back")),
     ]
-    right = [
-        ("2", "Disconnect"), ("4", "Hotspot"), ("7", "Diagnostic"),
-        ("9", "Back"),
-    ]
-    for pair in zip(left, right):
+    for pair in rows:
         plain, coloured = _compact_pair(*pair)
         lines.append(_card_row(plain, coloured))
     if hotspot is not None:
@@ -2217,15 +2220,15 @@ def compact_menu(apn: str | None = None) -> int:
                   + "\n")
         out.flush()
         key = read_key()
-        if key in ("9", "q", "Q", "\x03", ""):
+        if key in ("8", "9", "0", "q", "Q", "\x03", ""):
             out.write("\n")
             out.flush()
             return 0
-        if key in {"1", "2", "7"}:
+        if key in {"1", "2", "6"}:
             args, timeout = {
                 "1": (CONNECT_ARGS, CONNECT_TIMEOUT),
                 "2": (["disconnect"], 30),
-                "7": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
+                "6": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
             }[key]
             run_dji4g_action(args, timeout)
         elif key == "3":
@@ -2258,7 +2261,7 @@ def compact_menu(apn: str | None = None) -> int:
                     "4": ecm_action,
                 },
             )
-        elif key == "8":
+        elif key == "7":
             out.write("\033[2J\033[H")
             out.write(f"Current APN: {current}\n\n")
             out.flush()
@@ -2339,7 +2342,7 @@ def text_sms_menu() -> None:
         print(" 9) Back")
         print("=========================================")
         try:
-            choice = input("Select an option [1-9]: ").strip()
+            choice = input("Select an option [1-8]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -2363,7 +2366,7 @@ def text_hotspot_menu() -> None:
         print(" 9) Back")
         print("=========================================")
         try:
-            choice = input("Select an option [1-9]: ").strip()
+            choice = input("Select an option [1-8]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -2393,7 +2396,7 @@ def text_system_menu() -> None:
         print(" 9) Back")
         print("=========================================")
         try:
-            choice = input("Select an option [1-9]: ").strip()
+            choice = input("Select an option [1-8]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return
@@ -2435,9 +2438,9 @@ def menu_loop(apn: str | None = None) -> int:
         print(" 3) SMS")
         print(" 4) Hotspot")
         print(" 5) System")
-        print(" 7) Run Diagnostic Test")
-        print(f" 8) Set APN ({current}) & Reboot Module")
-        print(" 9) Exit")
+        print(" 6) Run Diagnostic Test")
+        print(f" 7) Set APN ({current}) & Reboot Module")
+        print(" 8) Exit")
         print("=========================================")
 
         if _usb_mode_state() is False:
@@ -2445,7 +2448,7 @@ def menu_loop(apn: str | None = None) -> int:
             print("    If commands fail, use System -> First-Time Setup.")
 
         try:
-            choice = input("Select an option [1-9]: ").strip()
+            choice = input("Select an option [1-8]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             return 0
@@ -2456,15 +2459,15 @@ def menu_loop(apn: str | None = None) -> int:
             text_hotspot_menu()
         elif choice == "5":
             text_system_menu()
-        elif choice in {"1", "2", "7"}:
+        elif choice in {"1", "2", "6"}:
             args, timeout = {
                 "1": (CONNECT_ARGS, CONNECT_TIMEOUT),
                 "2": (["disconnect"], 30),
-                "7": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
+                "6": (["debug", "connectivity"], DIAGNOSTIC_TIMEOUT),
             }[choice]
             _text_run_dji4g(args, timeout)
             _pause()
-        elif choice == "8":
+        elif choice == "7":
             print(f"\nCurrent APN: {current}")
             suggestion = current
             detected = detect_sim_apn(interactive=True)
@@ -2477,7 +2480,8 @@ def menu_loop(apn: str | None = None) -> int:
                 print("  (Could not save the APN; it applies for this session only.)")
             apply_apn(current)
             _pause()
-        elif choice == "9":
+        elif choice in {"8", "9"}:
+            # 9 still exits for anyone used to the old numbering.
             print("Exiting. Goodbye!")
             return 0
         else:

@@ -107,7 +107,7 @@ sudo python3 install.py install --target cardputer-zero
 
 Shown by `dji4ghub menu`. The GUI hub has **Connect**, **Disconnect**, **Clear Log**, an editable **APN** field, and grouped **SMS**, **Hotspot** and **System** menus (each opens a small dialog), alongside a live log pane.
 
-**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with grouped submenus. Main keys: 1 Connect, 2 Disconnect, 3 SMS, 4 Hotspot, 5 System, 7 Diagnostic, 8 Set APN, 9 Back. Inside SMS: 1 SMS Inbox, 2 Send SMS; inside Hotspot: 1 Hotspot (start/stop), 2 Hotspot (SSID/password); inside System: 1 Check Status, 2 Device Info, 3 Signal Strength, 4 First-Time Setup (ECM). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
+**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with grouped submenus. Main keys: 1 Connect, 2 Disconnect, 3 SMS, 4 Hotspot, 5 System, 6 Diagnostic, 7 Set APN, 8 Back (9 and 0 also leave). Inside SMS: 1 SMS Inbox, 2 Send SMS; inside Hotspot: 1 Hotspot (start/stop), 2 Hotspot (SSID/password); inside System: 1 Check Status, 2 Device Info, 3 Signal Strength, 4 First-Time Setup (ECM). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
 
 Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
 
@@ -120,9 +120,9 @@ Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, be
  3) SMS
  4) Hotspot
  5) System
- 7) Run Diagnostic Test
- 8) Set APN (diginet) & Reboot Module
- 9) Exit
+ 6) Run Diagnostic Test
+ 7) Set APN (diginet) & Reboot Module
+ 8) Exit
 =========================================
 ```
 
@@ -169,7 +169,7 @@ dji4ghub apn --set celcom3g         # save a new one
 sudo dji4ghub apn --set celcom3g --apply   # save, push to modem, reboot it
 ```
 
-In the GUI, edit the **APN** field and click **Set APN**. In the menu, use **Option 8**, which re-checks the SIM, applies the new APN and reboots the module.
+In the GUI, edit the **APN** field and click **Set APN**. In the menu, use **Option 7**, which re-checks the SIM, applies the new APN and reboots the module.
 
 The correct APN depends on your carrier and plan:
 

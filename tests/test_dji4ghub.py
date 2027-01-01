@@ -1764,3 +1764,79 @@ def test_wrap_for_display_honours_explicit_newlines():
     assert wrapped[0] == "x" * 49
     assert wrapped[1] == "x" * 11
     assert wrapped[2] == "y"
+
+
+def _drive_field(multiline, header, footer):
+    """Run read_multiline in a pty and return the last painted screen."""
+    import os as _os
+    import pty as _pty
+    import re as _re
+    import select as _select
+    import struct as _struct
+    import fcntl as _fcntl
+    import termios as _termios
+    import time as _time
+
+    here = _os.path.dirname(_os.path.abspath(__file__))
+    driver = _os.path.join(here, "_inline_driver.py")
+    with open(driver, "w") as handle:
+        handle.write(
+            "import sys, importlib.util\n"
+            "spec = importlib.util.spec_from_file_location('dji4ghub', %r)\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['dji4ghub'] = m\n"
+            "spec.loader.exec_module(m)\n"
+            "m.read_multiline(%r, %r, multiline=%r)\n"
+            % (_os.path.join(here, "..", "dji4ghub.py"), header, footer,
+               multiline))
+    pid, fd = _pty.fork()
+    if pid == 0:
+        import tty
+        tty.setcbreak(0)
+        _os.execvpe("python3", ["python3", driver],
+                    dict(_os.environ, TERM="linux"))
+    _fcntl.ioctl(fd, _termios.TIOCSWINSZ, _struct.pack("HHHH", 14, 53, 0, 0))
+    buf = b""
+    try:
+        _time.sleep(0.5)
+        for ch in b"12":
+            _os.write(fd, bytes([ch]))
+            _time.sleep(0.05)
+        end = _time.time() + 0.5
+        while _time.time() < end:
+            if _select.select([fd], [], [], 0.04)[0]:
+                try:
+                    buf += _os.read(fd, 65536)
+                except OSError:
+                    break
+        last = buf.split(b"\x1b[H")[-1]
+        return _re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]", b"",
+                       last).decode("utf-8", "replace")
+    finally:
+        _os.kill(pid, 15)
+        try:
+            _os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        if _os.path.exists(driver):
+            _os.unlink(driver)
+
+
+def test_single_line_field_puts_the_value_beside_the_prompt():
+    """The phone number must read like an ordinary input.
+
+    A single-line field drew the prompt on one row and the value on the row
+    below, so a short number looked like a detached block in the middle of the
+    panel instead of "Recipient phone number: 12".
+    """
+    screen = _drive_field(False, "Recipient phone number:", "ENTER=next")
+    first = [l for l in screen.splitlines() if l.strip()][0]
+    assert first.startswith("Recipient phone number: 12"), first
+
+
+def test_multi_line_field_puts_the_body_below_the_heading():
+    """A message body is a block: heading first, text on following rows."""
+    screen = _drive_field(True, "Message text:", "ENTER=send")
+    lines = [l for l in screen.splitlines() if l.strip()]
+    assert lines[0] == "Message text:", lines
+    assert lines[1] == "12", lines

@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.9"
+__version__ = "2.11.10"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -866,9 +866,9 @@ def read_multiline(header: str, footer: str,
             # A message body is its own block: the prompt is a heading and the
             # text starts on the next row, so a long body reads as paragraphs.
             shown = _wrap_for_display(text, width)
-            sys.stdout.write(header + "\n")
+            sys.stdout.write(header + "\r\n")
             for line in shown:
-                sys.stdout.write(line + "\n")
+                sys.stdout.write(line + "\r\n")
             cursor_row = len(shown) + 2
             cursor_col = len(shown[-1]) + 1
         else:
@@ -879,9 +879,9 @@ def read_multiline(header: str, footer: str,
             prompt = header + " "
             shown = _wrap_for_display(text, max(1, width - len(prompt)))
             first_line = prompt + shown[0]
-            sys.stdout.write(first_line + "\n")
+            sys.stdout.write(first_line + "\r\n")
             for line in shown[1:]:
-                sys.stdout.write(line + "\n")
+                sys.stdout.write(line + "\r\n")
             cursor_row = len(shown) + 1
             cursor_col = (len(first_line) + 1 if len(shown) == 1
                           else len(shown[-1]) + 1)
@@ -890,7 +890,7 @@ def read_multiline(header: str, footer: str,
         # moved the cursor to the end of the text first, then wrote the footer
         # from there, so every new character pushed the hint one column over.
         sys.stdout.write("\033[%d;1H" % (cursor_row + 1))
-        sys.stdout.write(footer + "\n")
+        sys.stdout.write(footer + "\r\n")
         sys.stdout.write("\033[%d;%dH" % (cursor_row, cursor_col))
         sys.stdout.flush()
 

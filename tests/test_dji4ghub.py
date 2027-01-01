@@ -1871,3 +1871,22 @@ def test_composer_draws_no_character_counter():
     source = inspect.getsource(mod.read_multiline)
     assert "chars" not in source
     assert "line(s)" not in source
+
+
+def test_newlines_return_to_column_one_in_raw_mode():
+    """Regression: in raw mode a bare \\n moves down without returning to col 1.
+
+    Every line after the first therefore started where the previous one ended,
+    so the body was indented by the width of "Message text:" and shifted further
+    with each typed character. draw() must emit CRLF, since OPOST/ONLCR are off
+    while the field holds the terminal.
+    """
+    import inspect
+    source = inspect.getsource(mod.read_multiline)
+    # No line feed may be written without its carriage return.
+    assert 'write(header + "\\n")' not in source
+    assert 'write(line + "\\n")' not in source
+    assert 'write(footer + "\\n")' not in source
+    assert 'write(first_line + "\\n")' not in source
+    assert 'write(header + "\\r\\n")' in source
+    assert 'write(footer + "\\r\\n")' in source

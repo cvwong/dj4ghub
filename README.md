@@ -107,7 +107,7 @@ sudo python3 install.py install --target cardputer-zero
 
 Shown by `dji4ghub menu`. The GUI hub has **Connect**, **Disconnect**, **Clear Log**, an editable **APN** field, and grouped **SMS**, **Hotspot** and **System** menus (each opens a small dialog), alongside a live log pane.
 
-**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with grouped submenus. Main keys: 1 Connect, 2 Disconnect, 3 SMS, 4 Hotspot, 5 System, 6 Diagnostic, 7 Set APN, 8 Back (9 and 0 also leave). Inside SMS: 1 SMS Inbox, 2 Send SMS; inside Hotspot: 1 Hotspot (start/stop), 2 Hotspot (SSID/password); inside System: 1 Check Status, 2 Device Info, 3 Signal Strength, 4 First-Time Setup (ECM). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
+**Cardputer Zero launcher:** with `--target cardputer-zero` the installer adds a **`d` key** to the Cardputer's main launcher (`cz-menu-theme`) that opens `dji4ghub compact` — a 53×14, single-key menu with grouped submenus. Main keys, column-major: 1 Connect / 5 System, 2 Disconnect / 6 Diagnostic, 3 SMS / 7 Set APN, 4 Hotspot / 0 Back. Back is 0 everywhere in the toolkit; 8 and 9 still leave as aliases. Inside SMS: 1 SMS Inbox, 2 Send SMS; inside Hotspot: 1 Hotspot (start/stop), 2 Hotspot (SSID/password); inside System: 1 Check Status, 2 Device Info, 3 Signal Strength, 4 First-Time Setup (ECM). If the launcher was already running during install, log out and back in (press `0` in the launcher) to reload it.
 
 Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, because `dji4g` v2 blocks on a foreground reconnect watchdog by default. For a persistent watchdog, run `sudo dji4g connect --route` in its own terminal.
 
@@ -122,14 +122,14 @@ Option 1 (and the GUI's Connect) runs `dji4g connect --route --no-reconnect`, be
  5) System
  6) Run Diagnostic Test
  7) Set APN (diginet) & Reboot Module
- 8) Exit
+ 0) Back / Exit
 =========================================
 ```
 
 Submenus:
 
 ```
- SMS      1) SMS Inbox          2) Send SMS           9) Back
+ SMS      1) SMS Inbox          2) Send SMS           0) Back
 
 **SMS composer:** both the number and the message are edited as redrawing fields
 that echo every key and show their own key line. Number: **ENTER** advances,
@@ -141,9 +141,9 @@ raw-mode console do not agree on which byte Enter is.
 The body is edited as a wrapped field that redraws on every key, so Backspace
 visibly climbs back through the lines. Ctrl+Enter cannot be used for send because
 a console delivers it as a plain ENTER.
- Hotspot  1) Hotspot (start/stop)   2) Hotspot (SSID/password)   9) Back
+ Hotspot  1) Hotspot (start/stop)   2) Hotspot (SSID/password)   0) Back
  System   1) Check Status       2) Device Info        3) Signal Strength
-          4) First-Time Setup (ECM)   9) Back
+          4) First-Time Setup (ECM)   0) Back
 ```
 
 ---

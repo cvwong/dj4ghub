@@ -1915,7 +1915,9 @@ def test_card_keys_read_down_the_columns():
         m = _re.findall(r"(\d) \w", r)
         if len(m) >= 2:
             right.append(m[1])
-    assert right == ["5", "6", "7", "8"], right
+    # Back is 0 now (see test_back_is_key_zero_everywhere), so the right column
+    # ends with it rather than 8.
+    assert right == ["5", "6", "7", "0"], right
     # Every action still sits on the key it always had.
     assert "1 Connect" in plain
     assert "2 Disconnect" in plain
@@ -1924,4 +1926,29 @@ def test_card_keys_read_down_the_columns():
     assert "5 System" in plain
     assert "6 Diagnostic" in plain
     assert "7 Set APN" in plain
-    assert "8 Back" in plain
+    assert "0 Back" in plain
+
+
+def test_back_is_key_zero_everywhere():
+    """Back is 0 on the card, in every compact submenu, and in the text menus.
+
+    It used to be 8 on the card and 9 in the submenus and text menus, so
+    leaving a screen depended on remembering which screen you were on. 8 and 9
+    still work as aliases.
+    """
+    import re as _re
+    plain = _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]",
+                    "", mod.render_compact_screen("apn", "sum"))
+    assert "0 Back" in plain
+    assert "8 Back" not in plain
+    # Compact submenus are built by the caller, so check the shapes the menu
+    # uses by reading the source for the three entry lists.
+    src = open(mod.__file__).read()
+    assert '("0", "Back")' in src
+    assert '("9", "Back")' not in src
+    assert '("8", "Back")' not in src
+    # The text menus print " 0) Back" and accept 0.
+    assert 'print(" 0) Back")' in src
+    assert 'print(" 9) Back")' not in src
+    # Both old keys still leave, so nobody is stranded.
+    assert '("0", "9", "q"' in src or '"0", "9", "q"' in src

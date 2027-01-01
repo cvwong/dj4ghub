@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.11"
+__version__ = "2.11.12"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -2275,13 +2275,14 @@ def render_compact_screen(apn: str, summary: str,
     lines = _compact_header("DJI 4G DONGLE", summary)
     # Keys read down the columns: 1-4 in the left, 5-8 in the right, so a reader
     # scanning top-to-bottom sees 1,2,3,4 and then 5,6,7,8 in the second column.
-    # The number-to-action mapping is unchanged (1 Connect ... 8 Back); only the
-    # order they are laid out in differs, so no key moved.
+    # Back is 0 everywhere in this toolkit: the card, its submenus and the text
+    # menus all use it, so leaving a screen is always the same key. 8/9 still
+    # exit as aliases for anyone used to the older numbering.
     rows = [
         (("1", "Connect"), ("5", "System")),
         (("2", "Disconnect"), ("6", "Diagnostic")),
         (("3", "SMS"), ("7", f"Set APN ({apn})")),
-        (("4", "Hotspot"), ("8", "Back")),
+        (("4", "Hotspot"), ("0", "Back")),
     ]
     for pair in rows:
         plain, coloured = _compact_pair(*pair)
@@ -2417,7 +2418,7 @@ def compact_menu(apn: str | None = None) -> int:
                       + render_compact_submenu(title, sub, items) + "\n")
             out.flush()
             key = read_key()
-            if key in ("9", "q", "Q", "\x03", ""):
+            if key in ("0", "9", "q", "Q", "\x03", ""):
                 return
             action = actions.get(key)
             if action is not None:
@@ -2444,7 +2445,7 @@ def compact_menu(apn: str | None = None) -> int:
             run_submenu(
                 "DJI 4G - SMS",
                 "Inbox / Send SMS",
-                [("1", "SMS Inbox"), ("2", "Send SMS"), ("9", "Back")],
+                [("1", "SMS Inbox"), ("2", "Send SMS"), ("0", "Back")],
                 {"1": sms_inbox_action, "2": sms_send_action},
             )
         elif key == "4":
@@ -2453,7 +2454,7 @@ def compact_menu(apn: str | None = None) -> int:
                 lambda: f"Hotspot: {hotspot_short()}",
                 [("1", "Hotspot (start/stop)"),
                  ("2", "Hotspot (SSID/password)"),
-                 ("9", "Back")],
+                 ("0", "Back")],
                 {"1": hotspot_toggle_action, "2": hotspot_settings_action},
             )
         elif key == "5":
@@ -2462,7 +2463,7 @@ def compact_menu(apn: str | None = None) -> int:
                 "Status / Info / Signal / Setup",
                 [("1", "Check Status"), ("2", "Device Info"),
                  ("3", "Signal Strength"), ("4", "First-Time Setup (ECM)"),
-                 ("9", "Back")],
+                 ("0", "Back")],
                 {
                     "1": lambda: run_dji4g_action(["status"]),
                     "2": lambda: run_dji4g_action(["info"]),
@@ -2548,7 +2549,7 @@ def text_sms_menu() -> None:
         _submenu_header("SMS")
         print(" 1) SMS Inbox")
         print(" 2) Send SMS")
-        print(" 9) Back")
+        print(" 0) Back")
         print("=========================================")
         try:
             choice = input("Select an option [1-8]: ").strip()
@@ -2561,7 +2562,7 @@ def text_sms_menu() -> None:
         elif choice == "2":
             sms_send_prompt()
             _pause()
-        elif choice in ("9", "q", "Q"):
+        elif choice in ("0", "9", "q", "Q"):
             return
         else:
             print("Invalid option. Please try again.")
@@ -2572,7 +2573,7 @@ def text_hotspot_menu() -> None:
         _submenu_header("HOTSPOT", f"Hotspot: {hotspot_short()}")
         print(" 1) Hotspot (start/stop)")
         print(" 2) Hotspot (SSID/password)")
-        print(" 9) Back")
+        print(" 0) Back")
         print("=========================================")
         try:
             choice = input("Select an option [1-8]: ").strip()
@@ -2589,7 +2590,7 @@ def text_hotspot_menu() -> None:
         elif choice == "2":
             hotspot_settings_prompt()
             _pause()
-        elif choice in ("9", "q", "Q"):
+        elif choice in ("0", "9", "q", "Q"):
             return
         else:
             print("Invalid option. Please try again.")
@@ -2602,7 +2603,7 @@ def text_system_menu() -> None:
         print(" 2) Device Info")
         print(" 3) Signal Strength")
         print(" 4) First-Time Setup (ECM)")
-        print(" 9) Back")
+        print(" 0) Back")
         print("=========================================")
         try:
             choice = input("Select an option [1-8]: ").strip()
@@ -2620,7 +2621,7 @@ def text_system_menu() -> None:
         elif choice == "4":
             ecm_setup()
             _pause()
-        elif choice in ("9", "q", "Q"):
+        elif choice in ("0", "9", "q", "Q"):
             return
         else:
             print("Invalid option. Please try again.")

@@ -1890,3 +1890,38 @@ def test_newlines_return_to_column_one_in_raw_mode():
     assert 'write(first_line + "\\n")' not in source
     assert 'write(header + "\\r\\n")' in source
     assert 'write(footer + "\\r\\n")' in source
+
+
+def test_card_keys_read_down_the_columns():
+    """The card lays keys out column-major: 1-4 left, 5-8 right.
+
+    No key changed meaning; only the order they are drawn in. This pins the
+    layout, because the earlier row-major version put 5 beside 7 and read out of
+    sequence when scanning down the panel.
+    """
+    import re as _re
+    screen = mod.render_compact_screen("internet", "Dongle: connected")
+    plain = _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", screen)
+    rows = [l for l in plain.splitlines() if l.startswith("\u2551")
+            and l[2:3].isdigit()]
+    label_rows = [l for l in plain.splitlines()
+                  if _re.search(r"\d \w", l) and "press a key" not in l]
+    # Four rows of two items, left column first.
+    left = [r[2] for r in label_rows]
+    assert left == ["1", "2", "3", "4"], left
+    # The right-hand column carries 5 through 8, from the same rows.
+    right = []
+    for r in label_rows:
+        m = _re.findall(r"(\d) \w", r)
+        if len(m) >= 2:
+            right.append(m[1])
+    assert right == ["5", "6", "7", "8"], right
+    # Every action still sits on the key it always had.
+    assert "1 Connect" in plain
+    assert "2 Disconnect" in plain
+    assert "3 SMS" in plain
+    assert "4 Hotspot" in plain
+    assert "5 System" in plain
+    assert "6 Diagnostic" in plain
+    assert "7 Set APN" in plain
+    assert "8 Back" in plain

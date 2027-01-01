@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.10"
+__version__ = "2.11.11"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -2273,16 +2273,15 @@ def render_compact_screen(apn: str, summary: str,
     inner = CARD_INNER
     hline = "\u2550" * inner
     lines = _compact_header("DJI 4G DONGLE", summary)
-    # Keys read 1-8 in order: consecutive pairs down each row, so scanning
-    # left-to-right and then down gives 1,2,3,4,5,6,7,8. The old card paired
-    # 1,3,5,8 against 2,4,7,9, which put 5 beside 7 and left 6 unused, so the
-    # numbers looked out of sequence. Back moved from 9 to 8 to complete the
-    # run; 9 and 0 still leave, as aliases (see the key check below).
+    # Keys read down the columns: 1-4 in the left, 5-8 in the right, so a reader
+    # scanning top-to-bottom sees 1,2,3,4 and then 5,6,7,8 in the second column.
+    # The number-to-action mapping is unchanged (1 Connect ... 8 Back); only the
+    # order they are laid out in differs, so no key moved.
     rows = [
-        (("1", "Connect"), ("2", "Disconnect")),
-        (("3", "SMS"), ("4", "Hotspot")),
-        (("5", "System"), ("6", "Diagnostic")),
-        (("7", f"Set APN ({apn})"), ("8", "Back")),
+        (("1", "Connect"), ("5", "System")),
+        (("2", "Disconnect"), ("6", "Diagnostic")),
+        (("3", "SMS"), ("7", f"Set APN ({apn})")),
+        (("4", "Hotspot"), ("8", "Back")),
     ]
     for pair in rows:
         plain, coloured = _compact_pair(*pair)

@@ -1840,3 +1840,34 @@ def test_multi_line_field_puts_the_body_below_the_heading():
     lines = [l for l in screen.splitlines() if l.strip()]
     assert lines[0] == "Message text:", lines
     assert lines[1] == "12", lines
+
+
+def test_terminal_width_takes_the_smallest_source(monkeypatch):
+    """A console can report a width it does not wrap at.
+
+    The panel's tty said 53 columns while fbcon's grid was narrower, so a line
+    the app believed fitted wrapped mid-sentence. The smallest usable value now
+    wins.
+    """
+    import collections
+    Size = collections.namedtuple("Size", "columns lines")
+
+    monkeypatch.setattr(mod.os, "get_terminal_size", lambda: Size(40, 14))
+    monkeypatch.setenv("COLUMNS", "53")
+    assert mod._terminal_width() == 38
+    monkeypatch.setenv("COLUMNS", "30")
+    assert mod._terminal_width() == 28
+    monkeypatch.delenv("COLUMNS")
+    assert mod._terminal_width() == 38
+    # A wildly small report still leaves something usable.
+    monkeypatch.setattr(mod.os, "get_terminal_size", lambda: Size(4, 14))
+    assert mod._terminal_width() == 16
+
+
+def test_composer_draws_no_character_counter():
+    """The counter is diagnostic noise on a 14-row panel, and it was the line
+    that wrapped in the report."""
+    import inspect
+    source = inspect.getsource(mod.read_multiline)
+    assert "chars" not in source
+    assert "line(s)" not in source

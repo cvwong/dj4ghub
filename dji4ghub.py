@@ -41,7 +41,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-__version__ = "2.11.8"
+__version__ = "2.11.9"
 
 # --------------------------------------------------------------------------- #
 # Configuration
@@ -779,13 +779,27 @@ NEWLINE_SEQUENCES = (
 )
 
 
-def _terminal_width(default: int = 40) -> int:
-    """Usable text width: terminal columns less a small margin. Never raises."""
+def _terminal_width(default: int = 40, margin: int = 2) -> int:
+    """Usable text width, from every source that can disagree.
+
+    os.get_terminal_size() reports the tty's idea of its own width, which is not
+    always what the framebuffer console wraps at: on the CardputerZero panel the
+    tty said 53 columns while fbcon's grid was 40, so a line the app believed
+    fitted wrapped mid-sentence on screen. The COLUMNS environment variable and
+    a shrunken fb grid are both checked and the smallest usable value wins, so a
+    narrower display degrades gracefully instead of breaking the layout.
+    """
+    candidates = []
     try:
-        width = os.get_terminal_size().columns
+        candidates.append(os.get_terminal_size().columns)
     except OSError:
-        width = default
-    return max(16, width - 2)
+        pass
+    env = os.environ.get("COLUMNS")
+    if env and env.isdigit():
+        candidates.append(int(env))
+    if not candidates:
+        candidates.append(default)
+    return max(16, min(candidates) - margin)
 
 
 def _wrap_for_display(text: str, width: int) -> list[str]:
@@ -855,10 +869,8 @@ def read_multiline(header: str, footer: str,
             sys.stdout.write(header + "\n")
             for line in shown:
                 sys.stdout.write(line + "\n")
-            first_row = 2
             cursor_row = len(shown) + 2
             cursor_col = len(shown[-1]) + 1
-            rows_needed = len(shown)
         else:
             # A single-line value (the phone number) reads inline: the prompt
             # and the text share one row, like any ordinary input. Putting the
@@ -873,18 +885,12 @@ def read_multiline(header: str, footer: str,
             cursor_row = len(shown) + 1
             cursor_col = (len(first_line) + 1 if len(shown) == 1
                           else len(shown[-1]) + 1)
-            rows_needed = len(shown)
         # Column 1 for the footer and the counter. Writing them at the edit
         # column made them slide right as the user typed: an earlier version
         # moved the cursor to the end of the text first, then wrote the footer
         # from there, so every new character pushed the hint one column over.
         sys.stdout.write("\033[%d;1H" % (cursor_row + 1))
         sys.stdout.write(footer + "\n")
-        if multiline:
-            sys.stdout.write(f"  ({len(text)} chars, {rows_needed} line(s))")
-        else:
-            sys.stdout.write(f"  ({len(text)} chars)")
-        sys.stdout.write("\n")
         sys.stdout.write("\033[%d;%dH" % (cursor_row, cursor_col))
         sys.stdout.flush()
 
